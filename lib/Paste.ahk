@@ -78,6 +78,9 @@ class KweetyPaste {
         this.RestoreCallback := this.Restore.Bind(this)
     }
 
+    static UsesClipboard(fastPaste, item) => fastPaste || (item.HasOwnProp("Formatting") && item.Formatting
+        && item.HasOwnProp("Rtf") && item.Rtf != "")
+
     static CanPaste(text) => text != ""
 
     static ClipboardText(text) {

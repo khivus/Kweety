@@ -75,6 +75,7 @@ class KweetyApp {
         this.TrayLabel := "Состояние замены"
         A_TrayMenu.Add(this.TrayLabel, (*) => this.Toggle())
         A_TrayMenu.Add()
+        A_TrayMenu.Add("Перезапустить Kweety", (*) => this.CloseOptions(false, true))
         A_TrayMenu.Add("Выход", (*) => this.CloseOptions(true))
         A_TrayMenu.Default := "Открыть Kweety"
         if !A_IsCompiled && FileExist(A_ScriptDir "\assets\Kweety.ico")
@@ -144,7 +145,7 @@ class KweetyApp {
         g.AddButton("xm y+12 w150 Default", "Добавить").OnEvent("Click", (*) => this.Edit(true))
         g.AddButton("x+10 w150", "Изменить").OnEvent("Click", (*) => this.Edit())
         g.AddButton("x+10 w120", "Удалить").OnEvent("Click", (*) => this.Delete())
-        g.AddText("xm y+14 w730 c555555", "Двойной щелчок — изменить. Цвет и начертание доступны в редакторе шаблона.")
+        g.AddText("xm y+14 w730 c555555", "Двойной щелчок — изменить. Просмотр оформления доступен в редакторе шаблона.")
         this.Status := g.AddText("xm y+12 w730", "")
         g.AddButton("xm y+14 w120", "Горячие клавиши").OnEvent("Click", (*) => this.Settings())
         g.AddButton("x+10 w120", "Исключения").OnEvent("Click", (*) => this.Exclusions())
@@ -160,7 +161,6 @@ class KweetyApp {
         for property, control in this.Options
             control.OnEvent("Click", (*) => this.UpdateOptionControls())
         this.Autostart.OnEvent("Click", (*) => this.UpdateOptionControls())
-        this.TablePainter := KweetyTablePreview(g, this.List, this)
         KweetyLayout.Enable(g, this.List, this.ApplyButton, close)
     }
 
@@ -274,7 +274,6 @@ class KweetyApp {
     }
 
     FillList() {
-        this.TablePainter.Cache := Map()
         this.List.Delete(), this.VisibleItemIndices.Clear()
         for index, item in this.Config.Items {
             if !KweetyText.Matches(item, this.Search.Value)
@@ -344,13 +343,15 @@ class KweetyApp {
 
     Expand(payload, eraseCount, item, *) {
         ; Prevent a second expansion from interrupting a long template.
-        Critical("On")
+        if this.HasOwnProp("Expanding") && this.Expanding
+            return
+        this.Expanding := true
         try {
             target := WinExist("A")
             if !this.WaitForInput(target)
                 return
             rich := item.HasOwnProp("Formatting") && item.Formatting && item.HasOwnProp("Rtf") && item.Rtf != ""
-            if this.Config.FastPaste {
+            if KweetyPaste.UsesClipboard(this.Config.FastPaste, item) {
                 if !this.Paste.Prepare(item.Text, rich ? item.Rtf : "", rich && item.HasOwnProp("Html") ? item.Html : "") {
                     TrayTip("Не удалось получить буфер обмена. Сокращение осталось на месте; повторите его набор.", "Kweety — вставка не выполнена", 2)
                     return
@@ -364,7 +365,7 @@ class KweetyApp {
                 }
                 finally this.Paste.ScheduleRestore()
             } else {
-                ; This path must never use the clipboard, even for rich templates.
+                ; Plain templates can use paced keystrokes; styling requires rich paste.
                 ; Pace ordinary keys and yield between Unicode batches.
                 SetKeyDelay(0, 10)
                 if eraseCount {
@@ -378,9 +379,11 @@ class KweetyApp {
                     Sleep(10)
                 }
             }
+        } catch as err {
+            TrayTip(err.Message, "Kweety — вставка не выполнена", 2)
         } finally {
             Hotstring("Reset")
-            Critical("Off")
+            this.Expanding := false
         }
     }
 
@@ -446,7 +449,7 @@ class KweetyApp {
             control.Enabled := !this.Immediate.Value
         this.ModeHint.Text := this.FastPaste.Value
             ? "Ctrl+V: быстрая вставка через буфер, с оформлением, если оно включено у шаблона."
-            : "Режим клавиш: обычный текст без оформления, переносы — Shift+Enter. Для совместимости."
+            : "Режим клавиш: переносы — Shift+Enter. Шаблоны с оформлением всегда используют HTML/RTF-буфер."
         this.ApplyButton.Enabled := this.OptionsChanged()
     }
 
@@ -465,13 +468,28 @@ class KweetyApp {
         return true
     }
 
-    CloseOptions(exit := false) {
+    CloseOptions(exit := false, restart := false) {
+        if this.HasOwnProp("Expanding") && this.Expanding {
+            TrayTip("Дождитесь завершения вставки.", "Kweety", 1)
+            return false
+        }
         if this.OptionsChanged() {
             answer := MsgBox("Применить изменения перед закрытием?`n`n«Нет» — закрыть без сохранения.",
                 "Несохранённые изменения", "YesNoCancel Default3 Icon? Owner" this.Window.Hwnd)
             if answer = "Cancel" || (answer = "Yes" && !this.SaveOptions())
                 return true
             this.ResetOptions()
+        }
+        if restart {
+            if !this.Paste.Restore() {
+                TrayTip("Буфер обмена занят. Повторите перезапуск.", "Kweety", 2)
+                return false
+            }
+            try Reload()
+            catch as err {
+                MsgBox(err.Message, "Не удалось перезапустить Kweety", "Iconx")
+                return false
+            }
         }
         if exit
             ExitApp()
@@ -625,6 +643,8 @@ class KweetyApp {
     }
 
     Transform(kind, *) {
+        if this.HasOwnProp("Expanding") && this.Expanding
+            return
         Critical("On")
         recoverClipboard := false
         try {
@@ -758,6 +778,8 @@ class KweetyApp {
     }
 
     PasteHistory(index, *) {
+        if this.HasOwnProp("Expanding") && this.Expanding
+            return
         Critical("On")
         try {
             target := WinExist("A")

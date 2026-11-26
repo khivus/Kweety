@@ -193,6 +193,12 @@ try {
     Assert(!startup.IsEnabled(), "startup disable removes only application shortcut")
     startup.SetEnabled(false)
     DirDelete(startupDir)
+    ; Regression: rich payloads override key mode; plain/disabled templates do not.
+    for fast in [false, true] {
+        Assert(KweetyPaste.UsesClipboard(fast, {Formatting: true, Rtf: "{\rtf1 styled}"}), "rich template preserves styling in both modes")
+        Assert(KweetyPaste.UsesClipboard(fast, {Text: "plain"}) = fast, "plain template respects insertion mode")
+        Assert(KweetyPaste.UsesClipboard(fast, {Formatting: false, Rtf: "stored"}) = fast, "disabled formatting respects insertion mode")
+    }
     FileAppend("PASS: " checks " checks`n", "*", "UTF-8")
     ExitApp(0)
 } catch as err {

@@ -1,4 +1,4 @@
-#Requires AutoHotkey v2.0
+﻿#Requires AutoHotkey v2.0
 
 class KweetyLayout {
     ; Keep the original spacing; grow the main working area and anchor its footer.
@@ -48,6 +48,6 @@ class KweetyLayout {
         ; Moving static controls can leave their old text painted on the parent.
         ; Erase and repaint the entire client area and all children together.
         DllCall("RedrawWindow", "Ptr", window.Hwnd, "Ptr", 0, "Ptr", 0,
-            "UInt", 0x185) ; INVALIDATE | ERASE | ALLCHILDREN | UPDATENOW
+            "UInt", 0x85) ; INVALIDATE | ERASE | ALLCHILDREN; paint after resize returns
     }
 }
