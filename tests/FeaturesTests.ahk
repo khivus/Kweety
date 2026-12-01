@@ -120,12 +120,55 @@ try {
     SendMessage(0x437, 0, range, nativeEditor.Hwnd)
     nativeEditor.Format("underline")
     nativeEditor.Format("color", "0000FF")
+    selection := nativeEditor.Selection()
+    Verify(selection.Start = 0 && selection.End = 4 && nativeEditor.CurrentColor() == "0000FF",
+        "formatting preserves selection and reports its color")
+    nativeEditor.Select(2, 2)
+    Verify(nativeEditor.CurrentColor() == "0000FF", "color follows the caret inside the formatted range")
+    nativeEditor.Select(6, 6)
+    Verify(nativeEditor.CurrentColor() == "FF0000", "color follows the caret into a different run")
+    nativeEditor.Select(0, 6)
+    Verify(nativeEditor.CurrentColor() == "", "mixed selections have no single color")
     changed := nativeEditor.Export()
     Verify(InStr(changed.Html, "color:#0000FF") && InStr(changed.Html, "text-decoration:underline"), "editor applies selected color and underline")
     Verify(nativeEditor.Dirty(), "format-only change marks editor dirty")
     plainEditor := KweetyRichEdit(hidden, "w500 h100", {Text: "Первая`r`n`r`nВторая 😀"})
     plainExport := plainEditor.Export()
     Verify(plainExport.Text == "Первая`n`nВторая 😀", "plain template editing preserves blank lines and Unicode")
+    linked := KweetyRich.FromRuns(KweetyRich.HtmlRuns('<a title="href=ignored >" href="https://example.com/?a=1&amp;b=2"><b>One</b>😀</a><a href=https://example.org/next>Two</a> after <a href="javascript:alert(1)">plain</a>'))
+    linkEditor := KweetyRichEdit(hidden, "w500 h100", linked)
+    linked := linkEditor.Export()
+    Verify(linked.Text == "One😀Two after plain", "plain text excludes hyperlink instructions")
+    Verify(InStr(linked.Html, 'href="https://example.com/?a=1&amp;b=2"') && InStr(linked.Html, 'href="https://example.org/next"')
+        && !InStr(linked.Html, "javascript:"), "RichEdit exports adjacent links and keeps unsupported URLs as plain text")
+    Verify(InStr(linked.Rtf, 'HYPERLINK "https://example.com/?a=1&b=2"'), "native RTF preserves the URL")
+    reopened := KweetyRichEdit(hidden, "w500 h100", linked).Export()
+    Verify(reopened.Text == linked.Text && reopened.Html == linked.Html, "links survive reopening and exporting a template")
+    NumPut("Int", 0, "Int", 6, range)
+    SendMessage(0x437, 0, range, plainEditor.Hwnd)
+    plainEditor.InsertLink("https://example.com/selected")
+    selectedLink := plainEditor.Export()
+    Verify(selectedLink.Text == plainExport.Text && InStr(selectedLink.Html, 'href="https://example.com/selected"'),
+        "link command uses the selected text as the label")
+    rawLink := plainEditor.GetPlain(4)
+    insideLabel := InStr(rawLink, "Первая") + 1
+    plainEditor.Select(insideLabel, insideLabel)
+    context := plainEditor.LinkContext()
+    Verify(context.Url == "https://example.com/selected" && context.Label == "Первая"
+        && plainEditor.Selection().Start = insideLabel, "link dialog finds the current URL and preserves the caret")
+    plainEditor.Select(context.Start, context.End)
+    plainEditor.InsertLink("https://example.org/edited", context.Label)
+    editedLink := plainEditor.Export()
+    Verify(editedLink.Text == plainExport.Text && InStr(editedLink.Html, 'href="https://example.org/edited"')
+        && !InStr(editedLink.Html, "/selected"), "editing replaces the link target in place")
+    rawUrlEditor := KweetyRichEdit(hidden, "w500 h100", {Text: "https://example.net"})
+    rawUrlEditor.Select(0, -1)
+    Verify(rawUrlEditor.LinkContext().Url == "https://example.net", "selected plain URL prefills the link dialog")
+    caretEditor := KweetyRichEdit(hidden, "w500 h100", {Text: "before after"})
+    NumPut("Int", 7, "Int", 7, range)
+    SendMessage(0x437, 0, range, caretEditor.Hwnd)
+    caretEditor.InsertLink("https://example.com")
+    Verify(caretEditor.Export().Text == "before https://example.comafter", "link command inserts the URL at the caret")
     hidden.Destroy()
     testDir := A_Temp "\Kweety-features-" DllCall("GetCurrentProcessId")
     DirCreate(testDir)
@@ -135,15 +178,21 @@ try {
     cfg.Excluded := ["Discord.exe", "C:\Тест\Редактор.exe"]
     cfg.LayoutKey := "^!F8"
     cfg.Items[1].Formatting := true
+    cfg.Items[1].InsertMode := 3
     cfg.InvertCaseKey := "^!i"
     KweetyStore.Save(testDir "\settings.ini", cfg)
     loaded := KweetyStore.Load(testDir "\settings.ini")
+    Verify(KweetyPaste.InsertMode(loaded.Items[1]) = 3 && !KweetyPaste.UsesClipboard(true, loaded.Items[1]),
+        "explicit typing survives saving and overrides clipboard and formatting")
+    Verify(KweetyPaste.UsesClipboard(false, {InsertMode: 2}), "explicit clipboard overrides global typing")
     Verify(!loaded.AltShiftSwitch, "Alt+Shift switching is off by default")
     cfg.Immediate := 1, cfg.Space := 0, cfg.Enter := 0, cfg.Tab := 0
     cfg.AltShiftSwitch := 1
     cfg.HistoryKey1 := "^!2", cfg.HistoryIndex1 := 7
+    cfg.Items[1].InsertMode := 2
     KweetyStore.Save(testDir "\immediate.ini", cfg)
     instant := KweetyStore.Load(testDir "\immediate.ini")
+    Verify(KweetyPaste.InsertMode(instant.Items[1]) = 2, "clipboard override survives saving")
     Verify(instant.AltShiftSwitch = 1, "Alt+Shift opt-in persists")
     Verify(instant.Immediate && !instant.Space && !instant.Enter && !instant.Tab, "immediate expansion works without terminators")
     Verify(instant.HistoryKey1 == "^!2" && instant.HistoryIndex1 = 7, "arbitrary history index and shortcut persist")
@@ -160,6 +209,7 @@ try {
     legacy := "[Kweety]`r`nVersion=1`r`nCount=1`r`nEnabled=1`r`nSpace=1`r`nEnter=1`r`nTab=0`r`n[Snippet1]`r`nTrigger=fff`r`nText=" KweetyCore.Encode("Старый шаблон") "`r`n"
     FileAppend(legacy, legacyPath, "UTF-16")
     legacyLoaded := KweetyStore.Load(legacyPath)
+    Verify(KweetyPaste.InsertMode(legacyLoaded.Items[1]) = 1, "legacy templates inherit the global mode")
     Verify(!legacyLoaded.AltShiftSwitch, "legacy settings do not opt in")
     Verify(legacyLoaded.Items[1].Text == "Старый шаблон" && legacyLoaded.LayoutKey == "" && legacyLoaded.CaseKey == "" && legacyLoaded.MenuKey == "" && legacyLoaded.Excluded.Length = 0, "old v1 configuration does not assign hotkeys")
     assigned := StrReplace(FileRead(testDir "\settings.ini"), "HotkeysOptIn=1`r`n", "")

@@ -204,6 +204,12 @@ class KweetyStore {
             cfg.Items.Push({Trigger: this.Read(data, section, "Trigger"),
                 Text: KweetyCore.Decode(this.Read(data, section, "Text"))})
             cfg.Items[-1].Formatting := data[section].Has("Formatting") && data[section]["Formatting"] = "1"
+            if data[section].Has("InsertMode") {
+                mode := this.Read(data, section, "InsertMode")
+                if !RegExMatch(mode, "^[123]$")
+                    throw Error("Повреждена настройка: " section "/InsertMode")
+                cfg.Items[-1].InsertMode := Integer(mode)
+            }
             for property in ["Rtf", "Html"]
                 if data[section].Has(property)
                     cfg.Items[-1].%property% := KweetyCore.Decode(data[section][property])
@@ -265,6 +271,11 @@ class KweetyStore {
         for i, item in cfg.Items {
             content .= "`r`n[Snippet" i "]`r`nTrigger=" item.Trigger "`r`nText=" KweetyCore.Encode(item.Text) "`r`n"
             content .= "Formatting=" (item.HasOwnProp("Formatting") && item.Formatting ? 1 : 0) "`r`n"
+            if item.HasOwnProp("InsertMode") && item.InsertMode != 1 {
+                if item.InsertMode != 2 && item.InsertMode != 3
+                    throw Error("Некорректный способ вставки шаблона.")
+                content .= "InsertMode=" item.InsertMode "`r`n"
+            }
             for property in ["Rtf", "Html"]
                 if item.HasOwnProp(property) && item.%property% != ""
                     content .= property "=" KweetyCore.Encode(item.%property%) "`r`n"

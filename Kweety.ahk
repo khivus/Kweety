@@ -3,7 +3,7 @@
 #ClipboardTimeout 250
 ;@Ahk2Exe-SetName Kweety
 ;@Ahk2Exe-SetDescription Kweety - text expansion
-;@Ahk2Exe-SetVersion 0.4.7
+;@Ahk2Exe-SetVersion 0.5.0
 #Include lib\Core.ahk
 #Include lib\Paste.ahk
 #Include lib\Startup.ahk
@@ -68,7 +68,13 @@ class KweetyApp {
         this.Refresh()
         this.EditorCondition := (*) => IsObject(this.RichEditor) && DllCall("GetFocus", "Ptr") = this.RichEditor.Hwnd
         HotIf(this.EditorCondition)
-        Hotkey("^v", (*) => this.RichEditor.PasteFormatted())
+        Hotkey("^v", (*) => this.EditorPaste(this.RichEditor))
+        Hotkey("^b", (*) => this.EditorFormat(this.RichEditor, "bold"))
+        Hotkey("^i", (*) => this.EditorFormat(this.RichEditor, "italic"))
+        Hotkey("^a", (*) => this.EditorFormat(this.RichEditor, "italic"))
+        Hotkey("^u", (*) => this.EditorFormat(this.RichEditor, "underline"))
+        Hotkey("^+a", (*) => this.RichEditor.Select(0, -1))
+        Hotkey("^k", (*) => this.AddLink(this.RichEditor.Control.Gui, this.RichEditor))
         HotIf()
         A_TrayMenu.Delete()
         A_TrayMenu.Add("Открыть Kweety", (*) => this.Show())
@@ -114,7 +120,7 @@ class KweetyApp {
     }
 
     BuildGui() {
-        g := this.Window := Gui(, "Kweety 0.4.7")
+        g := this.Window := Gui(, "Kweety 0.5.0")
         g.SetFont("s10", "Segoe UI")
         g.MarginX := 20
         g.MarginY := 16
@@ -304,7 +310,7 @@ class KweetyApp {
         for item in this.Config.Items {
             if item.Trigger = ""
                 continue
-            payload := this.Config.FastPaste ? [] : KweetyCore.CompileBatches(item.Text)
+            payload := this.CompileExpansion(item)
             for alias in KweetyCore.Aliases(item.Trigger) {
                 ; B0: delete the abbreviation in the SAME send as its replacement.
                 name := ":" (this.Config.Immediate ? "*" : "") "B0OC1X:" alias
@@ -341,6 +347,8 @@ class KweetyApp {
         this.InputLanguage.SetEnabled(this.Config.AltShiftSwitch)
     }
 
+    CompileExpansion(item) => KweetyPaste.UsesClipboard(this.Config.FastPaste, item) ? [] : KweetyCore.CompileBatches(item.Text)
+
     Expand(payload, eraseCount, item, *) {
         ; Prevent a second expansion from interrupting a long template.
         if this.HasOwnProp("Expanding") && this.Expanding
@@ -365,7 +373,6 @@ class KweetyApp {
                 }
                 finally this.Paste.ScheduleRestore()
             } else {
-                ; Plain templates can use paced keystrokes; styling requires rich paste.
                 ; Pace ordinary keys and yield between Unicode batches.
                 SetKeyDelay(0, 10)
                 if eraseCount {
@@ -449,7 +456,7 @@ class KweetyApp {
             control.Enabled := !this.Immediate.Value
         this.ModeHint.Text := this.FastPaste.Value
             ? "Ctrl+V: быстрая вставка через буфер, с оформлением, если оно включено у шаблона."
-            : "Режим клавиш: переносы — Shift+Enter. Шаблоны с оформлением всегда используют HTML/RTF-буфер."
+            : "Режим набора: переносы — Shift+Enter. По умолчанию оформление вставляется через Ctrl+V."
         this.ApplyButton.Enabled := this.OptionsChanged()
     }
 
@@ -539,20 +546,27 @@ class KweetyApp {
         editor.AddText(, "Сокращение (необязательно)")
         trigger := editor.AddEdit("xm y+6 w580", original.Trigger)
         editor.AddText("xm y+10 w580 c555555", "Оставьте поле пустым для вставки только через «Меню шаблонов».`nДопустимы буквы, цифры, _ и -. Вторая раскладка добавляется автоматически.")
-        formatting := editor.AddCheckbox("xm y+16", "Использовать оформление (цвет, жирный, курсив)")
+        editor.AddText("xm y+12", "Способ вставки")
+        editor.InsertMode := editor.AddDropDownList("xm y+6 w320 Choose" KweetyPaste.InsertMode(original),
+            ["По общим настройкам", "Через буфер обмена (Ctrl+V)", "Набором клавиш"])
+        formatting := editor.AddCheckbox("xm y+12", "Использовать оформление (цвет, жирный, курсив, ссылки)")
         formatting.Value := original.HasOwnProp("Formatting") && original.Formatting
         editor.Formatting := formatting
         editor.OriginalFormatting := formatting.Value
         editor.AddText("xm y+10", "Текст подстановки")
-        editor.AddButton("xm y+6 w50 h30", "Ж").OnEvent("Click", (*) => body.Format("bold"))
-        editor.AddButton("x+6 w50 h30", "К").OnEvent("Click", (*) => body.Format("italic"))
-        editor.AddButton("x+6 w50 h30", "Ч").OnEvent("Click", (*) => body.Format("underline"))
-        color := editor.AddEdit("x+12 w95", "FF0000")
-        editor.AddButton("x+6 w75 h30", "Цвет…").OnEvent("Click", (*) => this.SetColor(body, color))
-        editor.AddButton("x+6 w200 h30", "Вставить с оформлением").OnEvent("Click", (*) => body.PasteFormatted())
+        editor.AddButton("xm y+6 w80 h30", "Жирный").OnEvent("Click", (*) => this.EditorFormat(body, "bold"))
+        editor.AddButton("x+6 yp w75 h30", "Курсив").OnEvent("Click", (*) => this.EditorFormat(body, "italic"))
+        editor.AddButton("x+6 yp w120 h30", "Подчёркнутый").OnEvent("Click", (*) => this.EditorFormat(body, "underline"))
+        editor.ColorButton := editor.AddButton("x+6 yp w60 h30", "Цвет")
+        editor.ColorButton.OnEvent("Click", (*) => this.SetColor(body))
+        editor.ColorSwatch := editor.AddProgress("x+4 yp+6 w19 h18 -Theme Border c000000", 100)
+        editor.AddButton("x+6 yp-6 w70 h30", "Ссылка").OnEvent("Click", (*) => this.AddLink(editor, body))
+        editor.AddButton("x+6 yp w110 h30", "Вставить").OnEvent("Click", (*) => this.EditorPaste(body))
         body := KweetyRichEdit(editor, "xm y+8 w580 h240", original)
         this.RichEditor := body
-        editor.AddText("xm y+10 w580 c555555", "Enter создаёт строку. В режиме Ctrl+V переносы вставляются вместе с текстом.`nСимволы вроде {Enter}, ! и + вставляются буквально.")
+        body.WatchSelection(() => this.UpdateEditorColor(body))
+        this.UpdateEditorColor(body)
+        editor.AddText("xm y+10 w580 c555555", "Оформление передаётся через Ctrl+V. Набор клавиш вставляет обычный текст.`nСимволы вроде {Enter}, ! и + вставляются буквально.")
         close := (*) => this.CloseEditor(editor, trigger, body, original)
         editor.AddButton("xm y+16 w140", "Сохранить").OnEvent("Click", (*) => this.SaveEditor(editor, trigger, body, row))
         editor.AddButton("x+10 w140", "Отмена").OnEvent("Click", close)
@@ -567,7 +581,8 @@ class KweetyApp {
     }
 
     CloseEditor(editor, trigger, body, original) {
-        if (trigger.Value != original.Trigger || body.Dirty() || editor.Formatting.Value != editor.OriginalFormatting)
+        if (trigger.Value != original.Trigger || body.Dirty() || editor.Formatting.Value != editor.OriginalFormatting
+            || editor.InsertMode.Value != KweetyPaste.InsertMode(original))
             && MsgBox("Закрыть без сохранения изменений?", "Kweety", "YesNo Icon?") != "Yes"
             return true
         return this.FinishEditor(editor)
@@ -585,6 +600,7 @@ class KweetyApp {
         cfg := this.CopyConfig()
         item := body.Export()
         item.Formatting := editor.Formatting.Value
+        item.InsertMode := editor.InsertMode.Value
         item.Trigger := StrLower(Trim(trigger.Value))
         if row
             cfg.Items[row] := item
@@ -594,28 +610,86 @@ class KweetyApp {
             this.FinishEditor(editor)
     }
 
-    EditorFormat(kind, *) => this.RichEditor.Format(kind)
+    EditorFormat(body, kind, value := "") {
+        body.Format(kind, value)
+        body.Control.Gui.Formatting.Value := true
+        this.UpdateEditorColor(body)
+    }
 
-    SetColor(body, control) {
-        color := Trim(control.Value, " #")
-        if !RegExMatch(color, "i)^[0-9a-f]{6}$") {
-            MsgBox("Введите цвет: 6 символов, например FF0000 — красный.", "Цвет")
+    EditorPaste(body) {
+        if body.PasteFormatted()
+            body.Control.Gui.Formatting.Value := true
+        this.UpdateEditorColor(body)
+    }
+
+    UpdateEditorColor(body) {
+        if this.RichEditor != body
+            return
+        editor := body.Control.Gui
+        color := body.CurrentColor()
+        editor.ColorSwatch.Opt("c" (color != "" ? color : "808080"))
+        editor.ColorSwatch.Value := color != "" ? 100 : 0
+    }
+
+    AddLink(editor, body) {
+        link := body.LinkContext()
+        dialog := Gui("+Owner" editor.Hwnd, "Ссылка")
+        dialog.SetFont("s10", "Segoe UI")
+        dialog.AddText(, "Текст ссылки")
+        label := dialog.AddEdit("xm y+5 w440 r2", link.Label)
+        dialog.AddText("xm y+12", "Адрес")
+        address := dialog.AddEdit("xm y+5 w440", link.Url)
+        cancel := (*) => this.CloseLinkDialog(editor, body, dialog)
+        dialog.AddButton("xm y+12 w105 Default", "Сохранить").OnEvent("Click",
+            (*) => this.SaveLink(editor, body, dialog, link, address, label))
+        dialog.AddButton("x+8 w105", "Отмена").OnEvent("Click", cancel)
+        dialog.OnEvent("Close", cancel)
+        dialog.OnEvent("Escape", cancel)
+        editor.Opt("+Disabled")
+        dialog.Show()
+        address.Focus()
+    }
+
+    CloseLinkDialog(editor, body, dialog) {
+        editor.Opt("-Disabled")
+        dialog.Destroy()
+        body.Focus()
+    }
+
+    SaveLink(editor, body, dialog, link, address, label) {
+        url := KweetyRich.LinkUrl(address.Value)
+        if url = "" {
+            dialog.Opt("+OwnDialogs")
+            MsgBox("Введите адрес с https://, http://, ftp://, mailto: или tel:.", "Ссылка", "Icon!")
+            address.Focus()
             return
         }
-        rgb := Integer("0x" color)
+        text := label.Value
+        if text == link.Label && link.Label == link.Url
+            text := url
+        this.CloseLinkDialog(editor, body, dialog)
+        body.Select(link.Start, link.End)
+        body.InsertLink(url, text)
+        editor.Formatting.Value := true
+        this.UpdateEditorColor(body)
+    }
+
+    SetColor(body) {
+        color := body.CurrentColor()
+        rgb := color = "" ? 0 : Integer("0x" color)
         bgr := ((rgb & 255) << 16) | (rgb & 0xFF00) | ((rgb >> 16) & 255)
-        custom := Buffer(64, 0), picker := Buffer(A_PtrSize = 8 ? 72 : 36, 0)
+        if !this.HasOwnProp("CustomColors")
+            this.CustomColors := Buffer(64, 0)
+        picker := Buffer(A_PtrSize = 8 ? 72 : 36, 0)
         NumPut("UInt", picker.Size, picker)
         NumPut("Ptr", DllCall("GetParent", "Ptr", body.Hwnd, "Ptr"), picker, A_PtrSize)
         NumPut("UInt", bgr, picker, A_PtrSize * 3)
-        NumPut("Ptr", custom.Ptr, picker, A_PtrSize * 4)
+        NumPut("Ptr", this.CustomColors.Ptr, picker, A_PtrSize * 4)
         NumPut("UInt", 3, picker, A_PtrSize * 5)
-        if !DllCall("comdlg32\ChooseColorW", "Ptr", picker)
-            return
-        bgr := NumGet(picker, A_PtrSize * 3, "UInt")
-        color := Format("{:02X}{:02X}{:02X}", bgr & 255, (bgr >> 8) & 255, (bgr >> 16) & 255)
-        control.Value := color
-        body.Format("color", color)
+        if DllCall("comdlg32\ChooseColorW", "Ptr", picker)
+            this.EditorFormat(body, "color", body.ColorHex(NumGet(picker, A_PtrSize * 3, "UInt")))
+        else
+            body.Focus()
     }
 
     Allowed(hwnd := 0) {
@@ -856,7 +930,7 @@ class KweetyApp {
         popup.Destroy()
         WinActivate("ahk_id " target)
         if WinWaitActive("ahk_id " target, , 0.5)
-            this.Expand(KweetyCore.CompileBatches(item.Text), 0, item)
+            this.Expand(this.CompileExpansion(item), 0, item)
     }
 
     ImportPunto() {

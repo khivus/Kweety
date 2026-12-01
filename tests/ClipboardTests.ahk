@@ -19,6 +19,23 @@ try {
         throw Error("HTML или RTF не прочитан из системного буфера.")
     if !paste.Restore()
         throw Error("Буфер занят при восстановлении.")
+    hidden := Gui()
+    editor := KweetyRichEdit(hidden, "w500 h100", {Text: "before after"})
+    editor.Select(7, 7)
+    paste.Clipboard.Write("https://example.com/?x=1&y=2")
+    if !editor.PasteFormatted()
+        throw Error("Pasting a plain URL should create a formatted link")
+    pastedLink := editor.Export()
+    if pastedLink.Text != "before https://example.com/?x=1&y=2after"
+        || !InStr(pastedLink.Html, 'href="https://example.com/?x=1&amp;y=2"')
+        throw Error("Pasted URL did not become a hyperlink at the caret")
+    linked := KweetyRich.FromRuns(KweetyRich.HtmlRuns('<a href="https://example.org">https://example.com</a>'))
+    paste.Clipboard.WriteRich(linked.Text, linked.Rtf, linked.Html)
+    editor.Select(0, -1)
+    editor.PasteFormatted()
+    if !InStr(editor.Export().Html, 'href="https://example.org"')
+        throw Error("Pasting a linked URL label replaced its original destination")
+    hidden.Destroy()
     history := KweetyHistory()
     Sleep(250)
     history.Items := []
@@ -54,7 +71,7 @@ try {
     }
     OnClipboardChange(history.Handler, 0)
     paste.Clipboard.Restore(original)
-    FileAppend("PASS: Windows clipboard Unicode + HTML + RTF; history ordering and internal change suppression; original clipboard restored`n", "*", "UTF-8")
+    FileAppend("PASS: Windows clipboard Unicode + HTML + RTF; URL paste, history ordering and internal change suppression; original clipboard restored`n", "*", "UTF-8")
     ExitApp(0)
 } catch as err {
     paste.Restore()
