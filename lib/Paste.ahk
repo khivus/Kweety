@@ -150,6 +150,35 @@ class KweetyPaste {
         this.Retries := 0
     }
 
+    CopySnapshot(copy) {
+        if !this.Restore()
+            return false
+        original := this.Clipboard.Capture()
+        this.Clipboard.Write("")
+        try {
+            copy.Call()
+            return ClipWait(0.5, true) ? this.Clipboard.Capture() : false
+        } finally {
+            ; The caller keeps the clipboard observer paused until this copy is restored.
+            KweetyWindowsClipboard.MarkInternal()
+            this.SeedOriginal(original)
+            this.Restore()
+        }
+    }
+
+    PrepareSnapshot(entry) {
+        if !this.Restore()
+            return false
+        this.SeedOriginal(this.Clipboard.Capture())
+        try this.Clipboard.Restore(entry)
+        catch {
+            this.Restore()
+            throw
+        }
+        this.Expected := this.Clipboard.Sequence()
+        return true
+    }
+
     ScheduleRestore() {
         ; Let Discord and other asynchronous paste handlers read the clipboard.
         ; This is a timer, NOT a blocking sleep on the expansion path.

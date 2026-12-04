@@ -59,19 +59,40 @@ try {
     if history.Items.Length != 3
         throw Error("Internal clipboard changes polluted history")
     for index, expected in ["Kweety history C", "Kweety history B", "Kweety history A"] {
-        paste.SeedOriginal(ClipboardAll())
-        paste.Clipboard.Restore(history.Get(index))
-        paste.Expected := paste.Clipboard.Sequence()
-        if A_Clipboard != expected
+        if !paste.PrepareSnapshot(history.Get(index)) || A_Clipboard != expected
             throw Error("Wrong clipboard entry at history index " index)
         paste.Restore()
         Sleep(100)
         if A_Clipboard != "Kweety history C" || history.Items.Length != 3
             throw Error("History paste changed current clipboard or history ordering")
     }
+    alternate := KweetyHistory(false)
+    Critical("On")
+    try {
+        for value in ["Alternate A", "Alternate B"]
+            alternate.Remember(paste.CopySnapshot(() => (A_Clipboard := value)))
+        alternate.Remember(paste.CopySnapshot(() => paste.Clipboard.WriteRich(rich.Text, rich.Rtf, rich.Html)))
+        if paste.CopySnapshot(() => 0)
+            throw Error("Empty copy returned an alternate entry")
+    } finally Critical("Off")
+    Sleep(100)
+    if A_Clipboard != "Kweety history C" || history.Items.Length != 3 || alternate.Items.Length != 3
+        throw Error("Alternate copy changed the regular clipboard or history")
+    if !paste.PrepareSnapshot(alternate.Get(2)) || A_Clipboard != "Alternate B"
+        throw Error("Alternate history did not retain its previous copy")
+    if !paste.PrepareSnapshot(alternate.Get(1)) || KweetyPaste.ClipboardText(A_Clipboard) != KweetyPaste.ClipboardText(rich.Text)
+        throw Error("Alternate clipboard did not retain its newest text")
+    if !InStr(KweetyWindowsClipboard.ReadFormat("HTML Format", "UTF-8"), rich.Html)
+        throw Error("Alternate clipboard did not retain HTML")
+    if !InStr(KweetyWindowsClipboard.ReadFormat("Rich Text Format"), "\red255\green0\blue0;")
+        throw Error("Alternate clipboard did not retain RTF")
+    paste.Restore()
+    Sleep(100)
+    if A_Clipboard != "Kweety history C" || history.Items.Length != 3
+        throw Error("Alternate paste changed the regular clipboard or history")
     OnClipboardChange(history.Handler, 0)
     paste.Clipboard.Restore(original)
-    FileAppend("PASS: Windows clipboard Unicode + HTML + RTF; URL paste, history ordering and internal change suppression; original clipboard restored`n", "*", "UTF-8")
+    FileAppend("PASS: Windows clipboard formats, URL paste, history ordering, alternate history isolation and clipboard restoration`n", "*", "UTF-8")
     ExitApp(0)
 } catch as err {
     paste.Restore()

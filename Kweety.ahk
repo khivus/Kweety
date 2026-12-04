@@ -1,9 +1,9 @@
-﻿#Requires AutoHotkey v2.0
+#Requires AutoHotkey v2.0
 #SingleInstance Force
 #ClipboardTimeout 250
 ;@Ahk2Exe-SetName Kweety
 ;@Ahk2Exe-SetDescription Kweety - text expansion
-;@Ahk2Exe-SetVersion 0.5.0
+;@Ahk2Exe-SetVersion 0.6.0
 #Include lib\Core.ahk
 #Include lib\Paste.ahk
 #Include lib\Startup.ahk
@@ -11,6 +11,7 @@
 #Include lib\Punto.ahk
 #Include lib\Rich.ahk
 #Include lib\Shortcut.ahk
+#Include lib\HotkeySettings.ahk
 #Include lib\Layout.ahk
 #Include lib\InputLanguage.ahk
 
@@ -46,9 +47,12 @@ class KweetyApp {
         this.Paste := KweetyPaste()
         this.InputLanguage := KweetyInputLanguage()
         this.History := false
+        this.AlternateHistory := KweetyHistory(false)
         OnExit((*) => (this.Paste.Restore(), 0))
         this.Registered := []
         this.FeatureKeys := []
+        this.AlternateKeys := []
+        this.AlternatePasteSequence := -1
         this.VisibleItemIndices := Map()
         this.RichEditor := false
         this.CachedWindow := 0
@@ -62,20 +66,31 @@ class KweetyApp {
                 MsgBox("Не удалось обновить путь автозапуска.`n`n" err.Message, "Kweety", "Icon!")
         }
         this.Condition := (*) => this.Allowed()
+        this.EditorCondition := (*) => this.EditorFocused()
+        this.AlternateCondition := (*) => this.Config.Enabled && (this.EditorFocused() || this.Allowed())
         this.BuildGui()
+        HotIf(this.EditorCondition)
+        for key, action in Map(
+            "^a", (*) => this.RichEditor.Select(0, -1),
+            "^c", (*) => this.RichEditor.Copy(),
+            "^x", (*) => this.RichEditor.Cut(),
+            "^v", (*) => this.PasteSystem(),
+            "^z", (*) => this.RichEditor.Undo(),
+            "^+z", (*) => this.RichEditor.Redo(),
+            "^y", (*) => this.RichEditor.Redo(),
+            "^b", (*) => this.EditorFormat(this.RichEditor, "bold"),
+            "^i", (*) => this.EditorFormat(this.RichEditor, "italic"),
+            "^u", (*) => this.EditorFormat(this.RichEditor, "underline"),
+            "^k", (*) => this.AddLink(this.RichEditor.Control.Gui, this.RichEditor))
+            Hotkey(KweetyShortcut.Binding(key), action)
+        HotIf()
         recovery := this.LoadStartupConfig(reset)
+        ; A regular paste can arrive while an external app still has the alternate clipboard staged.
+        HotIf((*) => this.AlternatePastePending())
+        Hotkey(KweetyShortcut.Binding("^v"), (*) => this.PasteSystem())
+        HotIf()
         this.ResetOptions()
         this.Refresh()
-        this.EditorCondition := (*) => IsObject(this.RichEditor) && DllCall("GetFocus", "Ptr") = this.RichEditor.Hwnd
-        HotIf(this.EditorCondition)
-        Hotkey("^v", (*) => this.EditorPaste(this.RichEditor))
-        Hotkey("^b", (*) => this.EditorFormat(this.RichEditor, "bold"))
-        Hotkey("^i", (*) => this.EditorFormat(this.RichEditor, "italic"))
-        Hotkey("^a", (*) => this.EditorFormat(this.RichEditor, "italic"))
-        Hotkey("^u", (*) => this.EditorFormat(this.RichEditor, "underline"))
-        Hotkey("^+a", (*) => this.RichEditor.Select(0, -1))
-        Hotkey("^k", (*) => this.AddLink(this.RichEditor.Control.Gui, this.RichEditor))
-        HotIf()
         A_TrayMenu.Delete()
         A_TrayMenu.Add("Открыть Kweety", (*) => this.Show())
         this.TrayLabel := "Состояние замены"
@@ -120,7 +135,7 @@ class KweetyApp {
     }
 
     BuildGui() {
-        g := this.Window := Gui(, "Kweety 0.5.0")
+        g := this.Window := Gui(, "Kweety 0.6.0")
         g.SetFont("s10", "Segoe UI")
         g.MarginX := 20
         g.MarginY := 16
@@ -187,7 +202,10 @@ class KweetyApp {
         testConfig.InvertCaseKey := "^!F10"
         testConfig.MenuKey := "#+F9"
         testConfig.AltShiftSwitch := 1
-        testConfig.HistoryKey1 := "", testConfig.HistoryKey2 := "", testConfig.HistoryKey3 := ""
+        testConfig.HistoryBindings := [{Index: 2, Key: "^!2"}, {Index: 3, Key: "^!3"},
+            {Index: 4, Key: "^!4"}, {Index: 5, Key: "^!5"}]
+        testConfig.AlternateCopyKey := "!c"
+        testConfig.AlternateHistoryBindings := [{Index: 1, Key: "!v"}, {Index: 2, Key: "!+v"}]
         testConfig.Items := []
         Loop Parse "йцукенгшщзхъфывапролджэячсмитьбюё"
             testConfig.Items.Push({Trigger: A_LoopField, Text: "Тест`n{Enter}"})
@@ -195,6 +213,8 @@ class KweetyApp {
         testConfig.Items.Push({Trigger: "", Text: "C sort test"}, {Trigger: "", Text: "B sort test"})
         this.Config := testConfig
         this.Apply()
+        if this.FeatureKeys.Length != 8 || this.AlternateKeys.Length != 3
+            throw Error("Both histories must register every configured binding")
         this.Search.Value := "sort test"
         this.FillList()
         this.List.ModifyCol(3, "Sort")
@@ -247,7 +267,27 @@ class KweetyApp {
         exceptions.Destroy()
         this.Window.Opt("-Disabled")
         settings := this.Settings()
-        settings.Destroy()
+        originalCount := this.Config.AlternateHistoryBindings.Length
+        Loop 20
+            settings.SetBinding(settings.Alternate, 0, {Index: A_Index, Key: ""})
+        settings.Dialog.Show("Hide w620 h340")
+        settings.Dialog.GetClientPos(, , &settingsWidth, &settingsHeight)
+        settings.Resize(settings.Dialog, 0, settingsWidth, settingsHeight)
+        list := settings.Alternate.List
+        list.GetPos(, &listY, , &listHeight)
+        settings.SaveButton.GetPos(, &saveY, , &saveHeight)
+        if listY + listHeight >= saveY || saveY + saveHeight >= settingsHeight
+            throw Error("The resized Hotkeys window must keep its footer visible")
+        ; LVM_GETCOUNTPERPAGE reports the visible capacity of the resized list.
+        if list.GetCount() != originalCount + 20 || SendMessage(0x1028, 0, 0, list.Hwnd) >= list.GetCount()
+            throw Error("The resized history list must scroll when its rows exceed the visible space")
+        SendMessage(0x1013, list.GetCount() - 1, 0, list.Hwnd) ; LVM_ENSUREVISIBLE
+        if !SendMessage(0x1027, 0, 0, list.Hwnd) ; LVM_GETTOPINDEX
+            throw Error("The history list must scroll to its last row")
+        settings.RemoveBinding(settings.Alternate)
+        if list.GetCount() != originalCount + 19 || this.Config.AlternateHistoryBindings.Length != originalCount
+            throw Error("Removing a row must affect only the settings draft")
+        settings.Dialog.Destroy()
         this.Window.Opt("-Disabled")
         picker := this.Picker()
         picker.Destroy()
@@ -302,6 +342,11 @@ class KweetyApp {
         for key in this.FeatureKeys
             Hotkey(key, "Off")
         this.FeatureKeys := []
+        HotIf(this.AlternateCondition)
+        for key in this.AlternateKeys
+            Hotkey(key, "Off")
+        this.AlternateKeys := []
+        HotIf(this.Condition)
         for name in this.Registered
             Hotstring(name, , "Off")
         this.Registered := []
@@ -319,32 +364,32 @@ class KweetyApp {
             }
         }
         used := Map()
-        for kind, property in Map("layout", "LayoutKey", "case", "CaseKey", "invert", "InvertCaseKey", "menu", "MenuKey") {
-            key := KweetyShortcut.Normalize(this.Config.%property%)
-            if key = ""
-                continue
-            if used.Has(StrLower(key))
-                throw Error("Горячие клавиши не должны совпадать.")
-            used[StrLower(key)] := true
-            action := kind = "menu" ? this.Picker.Bind(this) : this.Transform.Bind(this, kind)
-            binding := KweetyShortcut.Binding(key)
-            Hotkey(binding, action, "On")
-            this.FeatureKeys.Push(binding)
-        }
-        Loop 3 {
-            key := KweetyShortcut.Normalize(this.Config.%"HistoryKey" A_Index%)
-            if key = ""
-                continue
-            if used.Has(StrLower(key))
-                throw Error("Горячие клавиши не должны совпадать.")
-            used[StrLower(key)] := true
-            binding := KweetyShortcut.Binding(key)
-            Hotkey(binding, this.PasteHistory.Bind(this, this.Config.%"HistoryIndex" A_Index%), "On")
-            this.FeatureKeys.Push(binding)
-        }
-        HotIf()
+        try {
+            for kind, property in Map("layout", "LayoutKey", "case", "CaseKey", "invert", "InvertCaseKey", "menu", "MenuKey") {
+                action := kind = "menu" ? this.Picker.Bind(this) : this.Transform.Bind(this, kind)
+                this.RegisterFeatureKey(this.Config.%property%, action, used, this.FeatureKeys)
+            }
+            for binding in this.Config.HistoryBindings
+                this.RegisterFeatureKey(binding.Key, this.PasteHistory.Bind(this, this.History, binding.Index), used, this.FeatureKeys)
+            HotIf(this.AlternateCondition)
+            this.RegisterFeatureKey(this.Config.AlternateCopyKey, this.CopyAlternate.Bind(this), used, this.AlternateKeys)
+            for binding in this.Config.AlternateHistoryBindings
+                this.RegisterFeatureKey(binding.Key, this.PasteHistory.Bind(this, this.AlternateHistory, binding.Index), used, this.AlternateKeys)
+        } finally HotIf()
         Hotstring("Reset")
         this.InputLanguage.SetEnabled(this.Config.AltShiftSwitch)
+    }
+
+    RegisterFeatureKey(key, action, used, registered) {
+        key := KweetyShortcut.Normalize(key)
+        if key = ""
+            return
+        binding := KweetyShortcut.Binding(key)
+        if used.Has(binding)
+            throw Error("Горячие клавиши не должны совпадать.")
+        used[binding] := true
+        Hotkey(binding, action, "On")
+        registered.Push(binding)
     }
 
     CompileExpansion(item) => KweetyPaste.UsesClipboard(this.Config.FastPaste, item) ? [] : KweetyCore.CompileBatches(item.Text)
@@ -431,8 +476,9 @@ class KweetyApp {
     }
 
     CopyConfig() => {Immediate: this.Config.Immediate,
-        HistoryKey1: this.Config.HistoryKey1, HistoryKey2: this.Config.HistoryKey2, HistoryKey3: this.Config.HistoryKey3,
-        HistoryIndex1: this.Config.HistoryIndex1, HistoryIndex2: this.Config.HistoryIndex2, HistoryIndex3: this.Config.HistoryIndex3, Enabled: this.Config.Enabled, FastPaste: this.Config.FastPaste, Space: this.Config.Space,
+        AlternateCopyKey: this.Config.AlternateCopyKey,
+        HistoryBindings: this.Config.HistoryBindings.Clone(), AlternateHistoryBindings: this.Config.AlternateHistoryBindings.Clone(),
+        Enabled: this.Config.Enabled, FastPaste: this.Config.FastPaste, Space: this.Config.Space,
         Enter: this.Config.Enter, Tab: this.Config.Tab, Items: this.Config.Items.Clone(),
         LayoutKey: this.Config.LayoutKey, CaseKey: this.Config.CaseKey, InvertCaseKey: this.Config.InvertCaseKey, MenuKey: this.Config.MenuKey,
         AltShiftSwitch: this.Config.AltShiftSwitch, Excluded: this.Config.Excluded.Clone()}
@@ -561,7 +607,7 @@ class KweetyApp {
         editor.ColorButton.OnEvent("Click", (*) => this.SetColor(body))
         editor.ColorSwatch := editor.AddProgress("x+4 yp+6 w19 h18 -Theme Border c000000", 100)
         editor.AddButton("x+6 yp-6 w70 h30", "Ссылка").OnEvent("Click", (*) => this.AddLink(editor, body))
-        editor.AddButton("x+6 yp w110 h30", "Вставить").OnEvent("Click", (*) => this.EditorPaste(body))
+        editor.AddButton("x+6 yp w110 h30", "Вставить").OnEvent("Click", (*) => this.PasteSystem(body))
         body := KweetyRichEdit(editor, "xm y+8 w580 h240", original)
         this.RichEditor := body
         body.WatchSelection(() => this.UpdateEditorColor(body))
@@ -620,6 +666,21 @@ class KweetyApp {
         if body.PasteFormatted()
             body.Control.Gui.Formatting.Value := true
         this.UpdateEditorColor(body)
+    }
+
+    AlternatePastePending() => this.Paste.Pending && this.Paste.Expected = this.AlternatePasteSequence
+        && this.Paste.Clipboard.Sequence() = this.AlternatePasteSequence
+
+    PasteSystem(body := false) {
+        Critical("On")
+        try {
+            if this.AlternatePastePending() && !this.Paste.Restore()
+                return
+            if body || this.EditorFocused()
+                this.EditorPaste(body ? body : this.RichEditor)
+            else
+                SendInput("^{vk56}")
+        } finally Critical("Off")
     }
 
     UpdateEditorColor(body) {
@@ -691,6 +752,8 @@ class KweetyApp {
         else
             body.Focus()
     }
+
+    EditorFocused() => IsObject(this.RichEditor) && DllCall("GetFocus", "Ptr") = this.RichEditor.Hwnd
 
     Allowed(hwnd := 0) {
         if this.Testing || !this.Config.Enabled
@@ -773,53 +836,7 @@ class KweetyApp {
         }
     }
 
-    Settings() {
-        dialog := Gui("+Owner" this.Window.Hwnd, "Горячие клавиши")
-        dialog.SetFont("s10", "Segoe UI")
-        controls := Map()
-        altShift := dialog.AddCheckbox("xm w540", "Переключать раскладку по Alt+Shift без активации меню")
-        altShift.Value := this.Config.AltShiftSwitch
-        controls["AltShiftSwitch"] := altShift
-        dialog.AddText("xm w540 c555555", "Отключите Alt+Shift в сочетаниях клавиш для языков ввода Windows. Работает с левым Alt, пока запущен Kweety.")
-        for property, label in Map("LayoutKey", "Исправить раскладку выделения / последнего слова", "CaseKey", "Верхний / нижний регистр выделения / последнего слова", "InvertCaseKey", "Инвертировать регистр: аБв → АбВ", "MenuKey", "Открыть поиск шаблонов") {
-            dialog.AddText("xm y+12 w500", label)
-            controls[property] := KweetyShortcut(dialog, this.Config.%property%)
-        }
-        indices := Map()
-        dialog.AddText("xm y+16 w540", "История буфера Kweety: 1 — последняя запись, 2 — предпоследняя.`nДо 20 записей в памяти, только пока работает Kweety (не Win+V).")
-        Loop 3 {
-            key := "HistoryKey" A_Index, index := "HistoryIndex" A_Index
-            dialog.AddText("xm y+12", "Вставить запись №")
-            indices[index] := dialog.AddEdit("x+8 yp-3 w60 Number", this.Config.%index%)
-            controls[key] := KweetyShortcut(dialog, this.Config.%key%)
-        }
-        close := (*) => (this.Window.Opt("-Disabled"), dialog.Destroy(), this.Show())
-        dialog.AddButton("xm y+12 w140", "Сохранить").OnEvent("Click", (*) => this.SaveSettings(controls, indices, close))
-        dialog.AddButton("x+10 w140", "Отмена").OnEvent("Click", close)
-        dialog.OnEvent("Close", close)
-        dialog.OnEvent("Escape", close)
-        this.Window.Opt("+Disabled")
-        dialog.Show(this.Testing ? "Hide" : "")
-        return dialog
-    }
-
-    SaveSettings(controls, indices, close) {
-        cfg := this.CopyConfig()
-        try {
-            for property, control in controls
-                cfg.%property% := control.Value
-            for property, control in indices {
-                if !RegExMatch(control.Value, "^\d+$") || Integer(control.Value) < 1 || Integer(control.Value) > 20
-                    throw Error("Номер записи буфера должен быть от 1 до 20.")
-                cfg.%property% := Integer(control.Value)
-            }
-        } catch as err {
-            MsgBox(err.Message, "Горячие клавиши", "Icon!")
-            return
-        }
-        if this.Persist(cfg)
-            close.Call()
-    }
+    Settings() => KweetyHotkeySettings(this)
 
     Exclusions() {
         dialog := Gui("+Owner" this.Window.Hwnd, "Программы-исключения")
@@ -851,26 +868,55 @@ class KweetyApp {
             close.Call()
     }
 
-    PasteHistory(index, *) {
+    CopyAlternate(*) {
         if this.HasOwnProp("Expanding") && this.Expanding
             return
         Critical("On")
         try {
             target := WinExist("A")
-            entry := this.History.Get(index)
-            if !this.Paste.Restore()
+            if this.EditorFocused()
+                copy := this.RichEditor.Copy.Bind(this.RichEditor)
+            else
+                copy := () => WinActive("ahk_id " target) && SendInput("^{vk43}")
+            if target && (entry := this.Paste.CopySnapshot(copy))
+                this.AlternateHistory.Remember(entry)
+        } catch as err {
+            TrayTip(err.Message, "Отдельная история буфера Kweety", 2)
+        } finally {
+            Hotstring("Reset")
+            Critical("Off")
+        }
+    }
+
+    PasteHistory(history, index, *) {
+        if this.HasOwnProp("Expanding") && this.Expanding
+            return
+        Critical("On")
+        prepared := false, sentExternally := false
+        try {
+            target := WinExist("A")
+            body := this.EditorFocused() ? this.RichEditor : false
+            if !target || !(prepared := this.Paste.PrepareSnapshot(history.Get(index)))
                 return
-            original := ClipboardAll()
-            this.Paste.SeedOriginal(original)
-            this.Paste.Clipboard.Restore(entry)
-            this.Paste.Expected := this.Paste.Clipboard.Sequence()
-            if WinActive("ahk_id " target)
-                SendInput("^v")
+            if WinActive("ahk_id " target) {
+                if body && this.EditorFocused()
+                    this.EditorPaste(body)
+                else if !body {
+                    if history = this.AlternateHistory
+                        this.AlternatePasteSequence := this.Paste.Expected
+                    SendInput("^{vk56}")
+                    sentExternally := true
+                }
+            }
         } catch as err {
             TrayTip(err.Message, "История буфера Kweety", 2)
         } finally {
-            if this.Paste.Pending
-                this.Paste.ScheduleRestore()
+            if prepared {
+                if sentExternally
+                    this.Paste.ScheduleRestore()
+                else
+                    this.Paste.Restore()
+            }
             Hotstring("Reset")
             Critical("Off")
         }

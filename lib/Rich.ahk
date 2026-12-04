@@ -205,11 +205,16 @@ class KweetyRichEdit {
             this.StreamIn(item.Rtf)
         else
             this.Control.Text := item.Text
+        SendMessage(0xCD, 0, 0, this.Hwnd) ; EM_EMPTYUNDOBUFFER
         this.Initial := this.StreamOut()
     }
 
     Focus() => DllCall("SetFocus", "Ptr", this.Hwnd, "Ptr")
     Text => StrReplace(this.GetPlain(), "`r", "`n")
+    Cut() => SendMessage(0x300, 0, 0, this.Hwnd) ; WM_CUT
+    Copy() => SendMessage(0x301, 0, 0, this.Hwnd) ; WM_COPY
+    Undo() => SendMessage(0xC7, 0, 0, this.Hwnd) ; EM_UNDO
+    Redo() => SendMessage(0x454, 0, 0, this.Hwnd) ; EM_REDO
 
     Selection() {
         range := Buffer(8)

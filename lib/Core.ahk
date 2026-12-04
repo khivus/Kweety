@@ -121,8 +121,15 @@ class KweetyCore {
 }
 
 class KweetyStore {
+    static HistoryIndex(value) {
+        if !RegExMatch(value, "^\d+$") || Integer(value) < 1 || Integer(value) > 20
+            throw Error("Номер записи буфера должен быть от 1 до 20.")
+        return Integer(value)
+    }
+
     static Defaults() => {Enabled: 1, Immediate: 0, FastPaste: 1, Space: 1, Enter: 1, Tab: 0,
-        HistoryKey1: "", HistoryKey2: "", HistoryKey3: "", HistoryIndex1: 2, HistoryIndex2: 3, HistoryIndex3: 4,
+        HistoryBindings: [{Index: 2, Key: ""}], AlternateHistoryBindings: [{Index: 1, Key: "!v"}],
+        AlternateCopyKey: "!c",
         LayoutKey: "", CaseKey: "", InvertCaseKey: "", MenuKey: "", AltShiftSwitch: 0, Excluded: [],
         Items: [{Trigger: "fff", Text: "тестовый текст"}]}
 
@@ -171,14 +178,8 @@ class KweetyStore {
         if altShift != "0" && altShift != "1"
             throw Error("Повреждена настройка: AltShiftSwitch")
         cfg.AltShiftSwitch := Integer(altShift)
-        Loop 3 {
-            key := "HistoryKey" A_Index, index := "HistoryIndex" A_Index
-            cfg.%key% := data["Kweety"].Has(key) ? KweetyCore.Decode(data["Kweety"][key]) : ""
-            value := data["Kweety"].Has(index) ? data["Kweety"][index] : A_Index + 1
-            if !RegExMatch(value, "^\d+$") || Integer(value) < 1 || Integer(value) > 20
-                throw Error("Номер записи буфера должен быть от 1 до 20.")
-            cfg.%index% := Integer(value)
-        }
+        settings := data["Kweety"]
+        cfg.HistoryBindings := this.LoadHistoryBindings(settings, "History")
         defaults := this.Defaults()
         for property in ["LayoutKey", "CaseKey", "InvertCaseKey", "MenuKey"]
             cfg.%property% := data["Kweety"].Has(property) ? KweetyCore.Decode(data["Kweety"][property]) : defaults.%property%
@@ -188,6 +189,16 @@ class KweetyStore {
                 if StrLower(cfg.%property%) == StrLower(oldDefault)
                     cfg.%property% := ""
         }
+        usedKeys := Map()
+        for property in ["LayoutKey", "CaseKey", "InvertCaseKey", "MenuKey"]
+            usedKeys[StrLower(cfg.%property%)] := true
+        for binding in cfg.HistoryBindings
+            usedKeys[StrLower(binding.Key)] := true
+        cfg.AlternateCopyKey := this.LoadAlternateKey(settings, "AlternateCopyKey", defaults.AlternateCopyKey, usedKeys)
+        cfg.AlternateHistoryBindings := settings.Has("AlternateHistoryCount")
+            ? this.LoadHistoryBindings(settings, "AlternateHistory")
+            : [{Index: this.HistoryIndex(settings.Get("AlternateHistoryIndex", 1)),
+                Key: this.LoadAlternateKey(settings, "AlternatePasteKey", defaults.AlternateHistoryBindings[1].Key, usedKeys)}]
         cfg.Excluded := []
         if data["Kweety"].Has("Excluded") {
             for rule in StrSplit(KweetyCore.Decode(data["Kweety"]["Excluded"]), "`n", "`r")
@@ -229,6 +240,39 @@ class KweetyStore {
         return data[section][key]
     }
 
+    static LoadHistoryBindings(settings, prefix) {
+        bindings := []
+        countProperty := prefix "Count"
+        if settings.Has(countProperty) {
+            count := settings[countProperty]
+            if !RegExMatch(count, "^\d+$") || Integer(count) > settings.Count
+                throw Error("Некорректное количество клавиш истории.")
+            Loop Integer(count)
+                bindings.Push({Index: this.HistoryIndex(settings[prefix "Index" A_Index]),
+                    Key: KweetyCore.Decode(settings[prefix "Key" A_Index])})
+        } else {
+            ; Old settings always wrote three slots, including stock placeholders.
+            Loop 3 {
+                key := KweetyCore.Decode(settings.Get("HistoryKey" A_Index, ""))
+                index := this.HistoryIndex(settings.Get("HistoryIndex" A_Index, A_Index + 1))
+                if key != "" || index != A_Index + 1
+                    bindings.Push({Index: index, Key: key})
+            }
+            if !bindings.Length
+                bindings.Push({Index: 2, Key: ""})
+        }
+        return bindings
+    }
+
+    static LoadAlternateKey(settings, property, defaultKey, usedKeys) {
+        if settings.Has(property)
+            return KweetyCore.Decode(settings[property])
+        ; Older configurations already using a new default keep their shortcut.
+        occupied := usedKeys.Has(defaultKey) || usedKeys.Has(KweetyCore.Aliases(defaultKey)[2])
+            || usedKeys.Has(Format("!vk{:02x}", Ord(StrUpper(SubStr(defaultKey, 2)))))
+        return occupied ? "" : defaultKey
+    }
+
     static ArchiveForReset(path) {
         if !FileExist(path)
             return ""
@@ -253,15 +297,16 @@ class KweetyStore {
             content .= name "=" cfg.%name% "`r`n"
         content .= "Immediate=" (cfg.HasOwnProp("Immediate") && cfg.Immediate ? 1 : 0) "`r`n"
         content .= "AltShiftSwitch=" (cfg.HasOwnProp("AltShiftSwitch") && cfg.AltShiftSwitch ? 1 : 0) "`r`n"
-        Loop 3 {
-            key := "HistoryKey" A_Index, index := "HistoryIndex" A_Index
-            value := cfg.HasOwnProp(index) ? cfg.%index% : A_Index + 1
-            if !IsInteger(value) || value < 1 || value > 20
-                throw Error("Номер записи буфера должен быть от 1 до 20.")
-            content .= key "=" KweetyCore.Encode(cfg.HasOwnProp(key) ? cfg.%key% : "") "`r`n" index "=" value "`r`n"
-        }
         defaults := this.Defaults()
-        for property in ["LayoutKey", "CaseKey", "InvertCaseKey", "MenuKey"]
+        for prefix in ["History", "AlternateHistory"] {
+            property := prefix "Bindings"
+            bindings := cfg.HasOwnProp(property) ? cfg.%property% : defaults.%property%
+            content .= prefix "Count=" bindings.Length "`r`n"
+            for row, binding in bindings
+                content .= prefix "Key" row "=" KweetyCore.Encode(binding.Key) "`r`n"
+                    . prefix "Index" row "=" this.HistoryIndex(binding.Index) "`r`n"
+        }
+        for property in ["LayoutKey", "CaseKey", "InvertCaseKey", "MenuKey", "AlternateCopyKey"]
             content .= property "=" KweetyCore.Encode(cfg.HasOwnProp(property) ? cfg.%property% : defaults.%property%) "`r`n"
         excluded := ""
         if cfg.HasOwnProp("Excluded")

@@ -43,20 +43,22 @@ class KweetyShortcut {
         return "$" key
     }
 
-    __New(dialog, value) {
+    __New(dialog, value, position := "xm y+6 w400") {
         this.Recorded := value
-        this.Field := dialog.AddButton("xm y+6 w400", this.Label())
+        this.Field := dialog.AddButton(position, this.Label())
         this.Field.OnEvent("Click", (*) => this.Record())
         dialog.AddButton("x+8 yp w90", "Очистить").OnEvent("Click", (*) => this.Clear())
     }
 
-    Label() {
+    Label() => KweetyShortcut.LabelFor(this.Recorded, "Нажмите и введите сочетание…")
+
+    static LabelFor(shortcut, empty) {
         label := ""
         for entry in [["^", "Ctrl+"], ["!", "Alt+"], ["+", "Shift+"], ["#", "Win+"]]
-            if InStr(this.Recorded, entry[1])
+            if InStr(shortcut, entry[1])
                 label .= entry[2]
-        label .= RegExReplace(this.Recorded, "^[\^!+#]+")
-        return label = "" ? "Нажмите и введите сочетание…" : label
+        label .= RegExReplace(shortcut, "^[\^!+#]+")
+        return label = "" ? empty : label
     }
 
     Record() {

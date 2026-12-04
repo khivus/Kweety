@@ -135,6 +135,17 @@ try {
     plainEditor := KweetyRichEdit(hidden, "w500 h100", {Text: "Первая`r`n`r`nВторая 😀"})
     plainExport := plainEditor.Export()
     Verify(plainExport.Text == "Первая`n`nВторая 😀", "plain template editing preserves blank lines and Unicode")
+    Verify(!plainEditor.Undo(), "opening a template starts with an empty undo stack")
+    plainEditor.Select(0, -1)
+    selection := plainEditor.Selection()
+    Verify(selection.Start = 0 && StrReplace(plainEditor.GetPlain(10), "`r", "`n") == plainExport.Text,
+        "select all includes every line")
+    plainEditor.Format("bold")
+    plainEditor.Format("italic")
+    Verify(plainEditor.Undo() && (NumGet(plainEditor.SelectionFormat(), 8, "UInt") & 3) = 1,
+        "undo removes only the most recent formatting action")
+    Verify(plainEditor.Redo() && (NumGet(plainEditor.SelectionFormat(), 8, "UInt") & 3) = 3,
+        "redo reapplies the formatting action")
     linked := KweetyRich.FromRuns(KweetyRich.HtmlRuns('<a title="href=ignored >" href="https://example.com/?a=1&amp;b=2"><b>One</b>😀</a><a href=https://example.org/next>Two</a> after <a href="javascript:alert(1)">plain</a>'))
     linkEditor := KweetyRichEdit(hidden, "w500 h100", linked)
     linked := linkEditor.Export()
@@ -186,22 +197,40 @@ try {
         "explicit typing survives saving and overrides clipboard and formatting")
     Verify(KweetyPaste.UsesClipboard(false, {InsertMode: 2}), "explicit clipboard overrides global typing")
     Verify(!loaded.AltShiftSwitch, "Alt+Shift switching is off by default")
+    Verify(loaded.HistoryBindings.Length = 1 && loaded.HistoryBindings[1].Index = 2 && loaded.HistoryBindings[1].Key == "",
+        "a new configuration offers only entry two in regular history")
+    Verify(loaded.AlternateCopyKey == "!c" && loaded.AlternateHistoryBindings.Length = 1
+        && loaded.AlternateHistoryBindings[1].Key == "!v" && loaded.AlternateHistoryBindings[1].Index = 1,
+        "alternate copy and latest-entry paste are enabled by default")
     cfg.Immediate := 1, cfg.Space := 0, cfg.Enter := 0, cfg.Tab := 0
     cfg.AltShiftSwitch := 1
-    cfg.HistoryKey1 := "^!2", cfg.HistoryIndex1 := 7
+    cfg.HistoryBindings := [{Key: "^!2", Index: 7}, {Key: "", Index: 3},
+        {Key: "^!4", Index: 4}, {Key: "^!5", Index: 5}, {Key: "^!6", Index: 6}]
+    cfg.AlternateCopyKey := ""
+    cfg.AlternateHistoryBindings := [{Key: "!+v", Index: 2}, {Key: "!+b", Index: 8}]
     cfg.Items[1].InsertMode := 2
     KweetyStore.Save(testDir "\immediate.ini", cfg)
     instant := KweetyStore.Load(testDir "\immediate.ini")
     Verify(KweetyPaste.InsertMode(instant.Items[1]) = 2, "clipboard override survives saving")
     Verify(instant.AltShiftSwitch = 1, "Alt+Shift opt-in persists")
     Verify(instant.Immediate && !instant.Space && !instant.Enter && !instant.Tab, "immediate expansion works without terminators")
-    Verify(instant.HistoryKey1 == "^!2" && instant.HistoryIndex1 = 7, "arbitrary history index and shortcut persist")
+    Verify(instant.HistoryBindings.Length = 5 && instant.HistoryBindings[1].Key == "^!2"
+        && instant.HistoryBindings[1].Index = 7 && instant.HistoryBindings[2].Key == ""
+        && instant.HistoryBindings[5].Key == "^!6", "regular history list preserves order beyond the old limit")
+    Verify(instant.AlternateCopyKey == "" && instant.AlternateHistoryBindings.Length = 2
+        && instant.AlternateHistoryBindings[1].Key == "!+v" && instant.AlternateHistoryBindings[1].Index = 2
+        && instant.AlternateHistoryBindings[2].Index = 8, "multiple alternate history bindings and disabled copy persist")
     cfg.Immediate := 0
     Reject(() => KweetyStore.Save(testDir "\invalid.ini", cfg), "terminator required when immediate mode off")
     cfg.Space := 1
-    cfg.HistoryIndex1 := 21
+    cfg.HistoryBindings[1].Index := 21
     Reject(() => KweetyStore.Save(testDir "\invalid.ini", cfg), "out of range history index rejected")
-    cfg.HistoryIndex1 := 7
+    cfg.HistoryBindings := [], cfg.AlternateHistoryBindings := []
+    emptyPath := testDir "\empty-hotkeys.ini"
+    KweetyStore.Save(emptyPath, cfg)
+    empty := KweetyStore.Load(emptyPath)
+    Verify(!empty.HistoryBindings.Length && !empty.AlternateHistoryBindings.Length, "removed bindings stay removed on reload")
+    FileDelete(emptyPath)
     Verify(loaded.Items[1].Formatting && loaded.InvertCaseKey == "^!i", "formatting opt-in and inversion shortcut persist")
     Verify(loaded.Items[1].Rtf == rich.Rtf && loaded.Items[1].Html == rich.Html, "rich payload storage round trip")
     Verify(loaded.Excluded[2] == cfg.Excluded[2] && loaded.LayoutKey == cfg.LayoutKey, "exclusions and hotkeys storage round trip")
@@ -211,6 +240,23 @@ try {
     legacyLoaded := KweetyStore.Load(legacyPath)
     Verify(KweetyPaste.InsertMode(legacyLoaded.Items[1]) = 1, "legacy templates inherit the global mode")
     Verify(!legacyLoaded.AltShiftSwitch, "legacy settings do not opt in")
+    conflictPath := testDir "\clipboard-conflict.ini"
+    FileAppend(StrReplace(legacy, "[Snippet1]", "HistoryKey1=" KweetyCore.Encode("!С")
+        "`r`nMenuKey=" KweetyCore.Encode("!vk56") "`r`n[Snippet1]"), conflictPath, "UTF-16")
+    conflict := KweetyStore.Load(conflictPath)
+    Verify(conflict.HistoryBindings.Length = 1 && conflict.HistoryBindings[1].Key == "!С"
+        && conflict.MenuKey == "!vk56" && conflict.AlternateCopyKey == "" && conflict.AlternateHistoryBindings[1].Key == "",
+        "legacy shortcut takes priority over a conflicting alternate default")
+    FileDelete(conflictPath)
+    oldHistoryPath := testDir "\old-history.ini"
+    FileAppend(StrReplace(legacy, "[Snippet1]", "HistoryKey2=" KweetyCore.Encode("^!3")
+        "`r`nHistoryIndex2=10`r`nAlternatePasteKey=" KweetyCore.Encode("!+v")
+        "`r`nAlternateHistoryIndex=6`r`n[Snippet1]"), oldHistoryPath, "UTF-16")
+    oldHistory := KweetyStore.Load(oldHistoryPath)
+    Verify(oldHistory.HistoryBindings.Length = 1 && oldHistory.HistoryBindings[1].Index = 10
+        && oldHistory.HistoryBindings[1].Key == "^!3" && oldHistory.AlternateHistoryBindings[1].Index = 6
+        && oldHistory.AlternateHistoryBindings[1].Key == "!+v", "configured old regular and alternate shortcut rows migrate")
+    FileDelete(oldHistoryPath)
     Verify(legacyLoaded.Items[1].Text == "Старый шаблон" && legacyLoaded.LayoutKey == "" && legacyLoaded.CaseKey == "" && legacyLoaded.MenuKey == "" && legacyLoaded.Excluded.Length = 0, "old v1 configuration does not assign hotkeys")
     assigned := StrReplace(FileRead(testDir "\settings.ini"), "HotkeysOptIn=1`r`n", "")
     assigned := RegExReplace(assigned, "m)^LayoutKey=[^\r\n]*", "LayoutKey=" KweetyCore.Encode("^!l"))
