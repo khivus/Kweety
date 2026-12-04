@@ -3,7 +3,7 @@
 #ClipboardTimeout 250
 ;@Ahk2Exe-SetName Kweety
 ;@Ahk2Exe-SetDescription Kweety - text expansion
-;@Ahk2Exe-SetVersion 0.6.0
+;@Ahk2Exe-SetVersion 0.6.1
 #Include lib\Core.ahk
 #Include lib\Paste.ahk
 #Include lib\Startup.ahk
@@ -52,7 +52,6 @@ class KweetyApp {
         this.Registered := []
         this.FeatureKeys := []
         this.AlternateKeys := []
-        this.AlternatePasteSequence := -1
         this.VisibleItemIndices := Map()
         this.RichEditor := false
         this.CachedWindow := 0
@@ -84,11 +83,11 @@ class KweetyApp {
             "^k", (*) => this.AddLink(this.RichEditor.Control.Gui, this.RichEditor))
             Hotkey(KweetyShortcut.Binding(key), action)
         HotIf()
-        recovery := this.LoadStartupConfig(reset)
-        ; A regular paste can arrive while an external app still has the alternate clipboard staged.
-        HotIf((*) => this.AlternatePastePending())
+        ; Give a regular paste priority while either history has an entry staged.
+        HotIf((*) => this.Paste.HistoryPastePending())
         Hotkey(KweetyShortcut.Binding("^v"), (*) => this.PasteSystem())
         HotIf()
+        recovery := this.LoadStartupConfig(reset)
         this.ResetOptions()
         this.Refresh()
         A_TrayMenu.Delete()
@@ -135,7 +134,7 @@ class KweetyApp {
     }
 
     BuildGui() {
-        g := this.Window := Gui(, "Kweety 0.6.0")
+        g := this.Window := Gui(, "Kweety 0.6.1")
         g.SetFont("s10", "Segoe UI")
         g.MarginX := 20
         g.MarginY := 16
@@ -668,13 +667,10 @@ class KweetyApp {
         this.UpdateEditorColor(body)
     }
 
-    AlternatePastePending() => this.Paste.Pending && this.Paste.Expected = this.AlternatePasteSequence
-        && this.Paste.Clipboard.Sequence() = this.AlternatePasteSequence
-
     PasteSystem(body := false) {
         Critical("On")
         try {
-            if this.AlternatePastePending() && !this.Paste.Restore()
+            if this.Paste.HistoryPastePending() && !this.Paste.Restore()
                 return
             if body || this.EditorFocused()
                 this.EditorPaste(body ? body : this.RichEditor)
@@ -902,8 +898,6 @@ class KweetyApp {
                 if body && this.EditorFocused()
                     this.EditorPaste(body)
                 else if !body {
-                    if history = this.AlternateHistory
-                        this.AlternatePasteSequence := this.Paste.Expected
                     SendInput("^{vk56}")
                     sentExternally := true
                 }

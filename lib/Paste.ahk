@@ -73,6 +73,7 @@ class KweetyPaste {
     __New(clipboard := unset) {
         this.Clipboard := IsSet(clipboard) ? clipboard : KweetyWindowsClipboard()
         this.Pending := false
+        this.HistoryPaste := false
         this.Saved := ""
         this.Expected := 0
         this.RestoreCallback := this.Restore.Bind(this)
@@ -130,11 +131,13 @@ class KweetyPaste {
             this.Expected := this.Clipboard.Sequence()
             this.Saved := saved
             this.Pending := true
+            this.HistoryPaste := false
             this.Retries := 0
             return true
         } catch {
             if wroteClipboard {
                 this.Pending := true
+                this.HistoryPaste := false
                 this.Expected := this.Clipboard.Sequence()
                 this.Retries := 0
                 this.Restore()
@@ -146,6 +149,7 @@ class KweetyPaste {
     SeedOriginal(snapshot) {
         this.Saved := snapshot
         this.Pending := true
+        this.HistoryPaste := false
         this.Expected := this.Clipboard.Sequence()
         this.Retries := 0
     }
@@ -176,8 +180,11 @@ class KweetyPaste {
             throw
         }
         this.Expected := this.Clipboard.Sequence()
+        this.HistoryPaste := true
         return true
     }
+
+    HistoryPastePending() => this.Pending && this.HistoryPaste && this.Clipboard.Sequence() = this.Expected
 
     ScheduleRestore() {
         ; Let Discord and other asynchronous paste handlers read the clipboard.
@@ -199,6 +206,7 @@ class KweetyPaste {
         }
         ; If the user copied something meanwhile, their new clipboard wins.
         this.Pending := false
+        this.HistoryPaste := false
         this.Saved := ""
         return true
     }

@@ -59,7 +59,7 @@ try {
     if history.Items.Length != 3
         throw Error("Internal clipboard changes polluted history")
     for index, expected in ["Kweety history C", "Kweety history B", "Kweety history A"] {
-        if !paste.PrepareSnapshot(history.Get(index)) || A_Clipboard != expected
+        if !paste.PrepareSnapshot(history.Get(index)) || !paste.HistoryPastePending() || A_Clipboard != expected
             throw Error("Wrong clipboard entry at history index " index)
         paste.Restore()
         Sleep(100)
@@ -78,7 +78,7 @@ try {
     Sleep(100)
     if A_Clipboard != "Kweety history C" || history.Items.Length != 3 || alternate.Items.Length != 3
         throw Error("Alternate copy changed the regular clipboard or history")
-    if !paste.PrepareSnapshot(alternate.Get(2)) || A_Clipboard != "Alternate B"
+    if !paste.PrepareSnapshot(alternate.Get(2)) || !paste.HistoryPastePending() || A_Clipboard != "Alternate B"
         throw Error("Alternate history did not retain its previous copy")
     if !paste.PrepareSnapshot(alternate.Get(1)) || KweetyPaste.ClipboardText(A_Clipboard) != KweetyPaste.ClipboardText(rich.Text)
         throw Error("Alternate clipboard did not retain its newest text")
