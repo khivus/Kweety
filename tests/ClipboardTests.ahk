@@ -53,6 +53,8 @@ try {
         throw Error("Repeated newest clipboard content shifted history indexes")
     if !paste.Prepare("Internal expansion")
         throw Error("Cannot prepare internal expansion")
+    if !paste.HasStagedClipboard()
+        throw Error("A template paste must activate the regular paste guard")
     if paste.ReadText() != "Kweety history C"
         throw Error("Clipboard field read Kweety's temporary expansion")
     Sleep(100)
@@ -63,7 +65,7 @@ try {
     for index, expected in ["Kweety history C", "Kweety history B", "Kweety history A"] {
         if KweetyWindowsClipboard.SnapshotText(history.Get(index)) != expected || paste.ReadText() != "Kweety history C"
             throw Error("Reading a numbered history field changed the clipboard")
-        if !paste.PrepareSnapshot(history.Get(index)) || !paste.HistoryPastePending() || A_Clipboard != expected
+        if !paste.PrepareSnapshot(history.Get(index)) || !paste.HasStagedClipboard() || A_Clipboard != expected
             throw Error("Wrong clipboard entry at history index " index)
         paste.Restore()
         Sleep(100)
@@ -90,7 +92,7 @@ try {
     NumPut("UInt", 8, "UInt", 1, imageOnly) ; A non-text format in ClipboardAll storage.
     if KweetyWindowsClipboard.SnapshotText(imageOnly) != ""
         throw Error("Non-text history entry returned text")
-    if !paste.PrepareSnapshot(alternate.Get(2)) || !paste.HistoryPastePending() || A_Clipboard != "Alternate B"
+    if !paste.PrepareSnapshot(alternate.Get(2)) || !paste.HasStagedClipboard() || A_Clipboard != "Alternate B"
         throw Error("Alternate history did not retain its previous copy")
     if !paste.PrepareSnapshot(alternate.Get(1)) || KweetyPaste.ClipboardText(A_Clipboard) != KweetyPaste.ClipboardText(rich.Text)
         throw Error("Alternate clipboard did not retain its newest text")

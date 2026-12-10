@@ -83,8 +83,8 @@ class KweetyApp {
             "^k", (*) => this.AddLink(this.RichEditor.Control.Gui, this.RichEditor))
             Hotkey(KweetyShortcut.Binding(key), action)
         HotIf()
-        ; Give a regular paste priority while either history has an entry staged.
-        HotIf((*) => this.Paste.HistoryPastePending())
+        ; The hook handles physical Ctrl+V while Kweety owns the staged clipboard.
+        HotIf((*) => this.Paste.HasStagedClipboard())
         Hotkey(KweetyShortcut.Binding("^v"), (*) => this.PasteSystem())
         HotIf()
         recovery := this.LoadStartupConfig(reset)
@@ -452,18 +452,20 @@ class KweetyApp {
                     rendered := KweetyRich.SubstituteClipboardFields(item, payload.Fields, resolved)
                     rtf := rendered.Rtf, html := rendered.Html
                 }
-                if !this.Paste.Prepare(text, rtf, html) {
-                    TrayTip("Не удалось получить буфер обмена. Сокращение осталось на месте; повторите его набор.", "Kweety — вставка не выполнена", 2)
-                    return
-                }
+                ; Keep staging and the synthetic paste adjacent, even if Ctrl+V arrives.
+                Critical("On")
                 try {
                     if !WinActive("ahk_id " target)
                         return
-                    ; Queue deletion and paste together, without per-key delays or
-                    ; a visible empty-text pause. Prepare the clipboard first.
-                    SendInput(eraseCount ? KweetyPaste.PasteKeys(eraseCount) : "^v")
-                }
-                finally this.Paste.ScheduleRestore()
+                    if !this.Paste.Prepare(text, rtf, html) {
+                        TrayTip("Не удалось получить буфер обмена. Сокращение осталось на месте; повторите его набор.", "Kweety — вставка не выполнена", 2)
+                        return
+                    }
+                    try {
+                        if WinActive("ahk_id " target)
+                            SendInput(eraseCount ? KweetyPaste.PasteKeys(eraseCount) : "^v")
+                    } finally this.Paste.ScheduleRestore()
+                } finally Critical("Off")
             } else {
                 ; Pace ordinary keys and yield between Unicode batches.
                 batches := payload.Fields.Length ? KweetyCore.CompileBatches(text) : payload.Batches
@@ -777,7 +779,12 @@ class KweetyApp {
     PasteSystem(body := false) {
         Critical("On")
         try {
-            if this.Paste.HistoryPastePending() && !this.Paste.Restore()
+            target := WinExist("A")
+            if !this.Paste.Restore() {
+                TrayTip("Буфер обмена занят. Повторите вставку.", "Kweety", 2)
+                return
+            }
+            if !target || !WinActive("ahk_id " target)
                 return
             if body || this.EditorFocused()
                 this.EditorPaste(body ? body : this.RichEditor)

@@ -162,19 +162,25 @@ try {
     Assert(paste.Prepare("retry success"), "transient clipboard locks are retried")
     Assert(paste.Restore() && clip.Value == "user copied this", "retry retains original clipboard")
     for entry in ["regular history item", "alternate history item"] {
-        Assert(paste.PrepareSnapshot(entry) && clip.Value == entry && paste.HistoryPastePending(),
+        Assert(paste.PrepareSnapshot(entry) && clip.Value == entry && paste.HasStagedClipboard(),
             "either history activates the regular paste guard")
-        Assert(paste.Restore() && clip.Value == "user copied this" && !paste.HistoryPastePending(),
+        Assert(paste.Restore() && clip.Value == "user copied this" && !paste.HasStagedClipboard(),
             "immediate regular paste restores the user's copy")
     }
     Assert(paste.PrepareSnapshot("history item"), "history entry pending before another copy")
     clip.Write("newest copy")
-    Assert(!paste.HistoryPastePending() && paste.Restore() && clip.Value == "newest copy",
+    Assert(!paste.HasStagedClipboard() && paste.Restore() && clip.Value == "newest copy",
         "a new Ctrl+C supersedes the staged history item")
     Assert(paste.PrepareSnapshot("history item") && paste.Prepare("template"),
         "template can follow a history paste")
-    Assert(!paste.HistoryPastePending() && paste.Restore() && clip.Value == "newest copy",
-        "template does not inherit the history shortcut guard")
+    Assert(paste.HasStagedClipboard() && paste.Restore() && clip.Value == "newest copy",
+        "immediate regular paste after a template restores the user's clipboard")
+    paste.SeedOriginal(clip.Capture())
+    Assert(paste.Prepare("converted selection") && paste.HasStagedClipboard(),
+        "text conversions also activate the regular paste guard")
+    clip.Write("copied after conversion")
+    Assert(!paste.HasStagedClipboard() && paste.Restore() && clip.Value == "copied after conversion",
+        "manual paste uses the newer copy after a text conversion")
     longText := ""
     Loop 12000
         longText .= "Я😀 "

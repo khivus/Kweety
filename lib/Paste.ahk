@@ -92,7 +92,6 @@ class KweetyPaste {
     __New(clipboard := unset) {
         this.Clipboard := IsSet(clipboard) ? clipboard : KweetyWindowsClipboard()
         this.Pending := false
-        this.HistoryPaste := false
         this.Saved := ""
         this.Expected := 0
         this.RestoreCallback := this.Restore.Bind(this)
@@ -139,8 +138,7 @@ class KweetyPaste {
         wroteClipboard := false
         try {
             ; A second expansion must retain the ORIGINAL clipboard, not our text.
-            saved := this.Pending && this.Clipboard.Sequence() = this.Expected
-                ? this.Saved : this.Clipboard.Capture()
+            saved := this.HasStagedClipboard() ? this.Saved : this.Clipboard.Capture()
             this.Saved := saved
             if rtf != "" || html != "" {
                 wroteClipboard := true
@@ -150,13 +148,11 @@ class KweetyPaste {
             this.Expected := this.Clipboard.Sequence()
             this.Saved := saved
             this.Pending := true
-            this.HistoryPaste := false
             this.Retries := 0
             return true
         } catch {
             if wroteClipboard {
                 this.Pending := true
-                this.HistoryPaste := false
                 this.Expected := this.Clipboard.Sequence()
                 this.Retries := 0
                 this.Restore()
@@ -168,7 +164,6 @@ class KweetyPaste {
     SeedOriginal(snapshot) {
         this.Saved := snapshot
         this.Pending := true
-        this.HistoryPaste := false
         this.Expected := this.Clipboard.Sequence()
         this.Retries := 0
     }
@@ -199,14 +194,13 @@ class KweetyPaste {
             throw
         }
         this.Expected := this.Clipboard.Sequence()
-        this.HistoryPaste := true
         return true
     }
 
-    HistoryPastePending() => this.Pending && this.HistoryPaste && this.Clipboard.Sequence() = this.Expected
+    HasStagedClipboard() => this.Pending && this.Clipboard.Sequence() = this.Expected
 
     ReadText() {
-        if this.Pending && this.Clipboard.Sequence() = this.Expected
+        if this.HasStagedClipboard()
             return KweetyWindowsClipboard.SnapshotText(this.Saved)
         return DllCall("IsClipboardFormatAvailable", "UInt", 13, "Int") ? A_Clipboard : ""
     }
@@ -220,7 +214,7 @@ class KweetyPaste {
     Restore(*) {
         if !this.Pending
             return true
-        if this.Clipboard.Sequence() = this.Expected {
+        if this.HasStagedClipboard() {
             try this.Clipboard.Restore(this.Saved)
             catch {
                 this.Retries += 1
@@ -230,8 +224,8 @@ class KweetyPaste {
             }
         }
         ; If the user copied something meanwhile, their new clipboard wins.
+        SetTimer(this.RestoreCallback, 0)
         this.Pending := false
-        this.HistoryPaste := false
         this.Saved := ""
         return true
     }
