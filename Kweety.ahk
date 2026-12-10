@@ -244,6 +244,14 @@ class KweetyApp {
         this.Config := original
         this.Apply()
         editor := this.Edit(true)
+        fieldMenu := this.BuildClipboardFieldMenu(this.RichEditor)
+        if DllCall("GetMenuItemCount", "Ptr", fieldMenu.Handle, "Int") != 3
+            throw Error("The clipboard field menu must offer three sources")
+        for index in [1, 2] {
+            submenu := DllCall("GetSubMenu", "Ptr", fieldMenu.Handle, "Int", index, "Ptr")
+            if DllCall("GetMenuItemCount", "Ptr", submenu, "Int") != 20
+                throw Error("The clipboard field menu must offer all history positions")
+        }
         this.InsertClipboardField(this.RichEditor, "{{clipboard:2}}")
         if this.RichEditor.Export().Text != "{{clipboard:2}}" || !editor.ClipboardFields.Value
             throw Error("The template editor did not insert and enable the clipboard field")
@@ -618,38 +626,42 @@ class KweetyApp {
         editor.MarginY := 16
         editor.AddText(, "Сокращение (необязательно)")
         trigger := editor.AddEdit("xm y+6 w580", original.Trigger)
-        editor.AddText("xm y+10 w580 c555555", "Оставьте поле пустым для вставки только через «Меню шаблонов».`nДопустимы буквы, цифры, _ и -. Вторая раскладка добавляется автоматически.")
+        editor.AddText("xm y+8 w580 c555555", "Без сокращения шаблон доступен в «Меню шаблонов».`nДопустимы буквы, цифры, _ и -. Вторая раскладка добавляется автоматически.")
         editor.AddText("xm y+12", "Способ вставки")
         editor.InsertMode := editor.AddDropDownList("xm y+6 w320 Choose" KweetyPaste.InsertMode(original),
             ["По общим настройкам", "Через буфер обмена (Ctrl+V)", "Набором клавиш"])
-        formatting := editor.AddCheckbox("xm y+12", "Использовать оформление (цвет, жирный, курсив, ссылки)")
+        formatting := editor.AddCheckbox("xm y+12", "Использовать оформление")
         formatting.Value := original.HasOwnProp("Formatting") && original.Formatting
         editor.Formatting := formatting
         editor.OriginalFormatting := formatting.Value
-        editor.AddText("xm y+10", "Текст подстановки")
-        editor.AddButton("x+12 yp-4 w150", "Поле из буфера…").OnEvent("Click", (*) => this.ClipboardFieldMenu(body))
-        editor.ClipboardFields := editor.AddCheckbox("x+12 yp+4", "Подставлять текст из буфера")
+        editor.ClipboardFields := editor.AddCheckbox("x+26 yp", "Подставлять текст из буфера")
         editor.ClipboardFields.Value := KweetyCore.UsesClipboardFields(original)
-        editor.AddButton("xm y+6 w80 h30", "Жирный").OnEvent("Click", (*) => this.EditorFormat(body, "bold"))
+
+        bodyHeading := editor.AddText("xm y+23 w235 h20", "Текст подстановки")
+        bodyHeading.SetFont("Bold")
+        pasteButton := editor.AddButton("x318 yp-5 w112 h30", "Вставить")
+        pasteButton.OnEvent("Click", (*) => this.PasteSystem(body))
+        fieldButton := editor.AddButton("x+8 yp w162 h30", "Поле из буфера ▾")
+        fieldButton.OnEvent("Click", (button, *) => this.ShowClipboardFieldMenu(button, body))
+        editor.AddButton("xm y+8 w80 h30", "Жирный").OnEvent("Click", (*) => this.EditorFormat(body, "bold"))
         editor.AddButton("x+6 yp w75 h30", "Курсив").OnEvent("Click", (*) => this.EditorFormat(body, "italic"))
-        editor.AddButton("x+6 yp w120 h30", "Подчёркнутый").OnEvent("Click", (*) => this.EditorFormat(body, "underline"))
+        editor.AddButton("x+6 yp w128 h30", "Подчёркивание").OnEvent("Click", (*) => this.EditorFormat(body, "underline"))
         editor.ColorButton := editor.AddButton("x+6 yp w60 h30", "Цвет")
         editor.ColorButton.OnEvent("Click", (*) => this.SetColor(body))
         editor.ColorSwatch := editor.AddProgress("x+4 yp+6 w19 h18 -Theme Border c000000", 100)
-        editor.AddButton("x+6 yp-6 w70 h30", "Ссылка").OnEvent("Click", (*) => this.AddLink(editor, body))
-        editor.AddButton("x+6 yp w110 h30", "Вставить").OnEvent("Click", (*) => this.PasteSystem(body))
+        editor.AddButton("x+12 yp-6 w82 h30", "Ссылка").OnEvent("Click", (*) => this.AddLink(editor, body))
         body := KweetyRichEdit(editor, "xm y+8 w580 h240", original)
         this.RichEditor := body
         body.WatchSelection(() => this.UpdateEditorColor(body))
         this.UpdateEditorColor(body)
-        editor.AddText("xm y+10 w580 c555555", "Оформление передаётся через Ctrl+V. Набор клавиш вставляет обычный текст.`nСимволы вроде {Enter}, ! и + вставляются буквально.")
+        editor.AddText("xm y+10 w580 c555555", "Ctrl+V передаёт оформление. Набор клавиш вставляет обычный текст.")
         close := (*) => this.CloseEditor(editor, trigger, body, original)
         editor.AddButton("xm y+16 w140", "Сохранить").OnEvent("Click", (*) => this.SaveEditor(editor, trigger, body, row))
         editor.AddButton("x+10 w140", "Отмена").OnEvent("Click", close)
         editor.OnEvent("Close", close)
         editor.OnEvent("Escape", close)
         this.Window.Opt("+Disabled")
-        KweetyLayout.Enable(editor, body.Control)
+        KweetyLayout.Enable(editor, body.Control, pasteButton, fieldButton)
         editor.Show(this.Testing ? "Hide" : "")
         if !this.Testing
             trigger.Focus()
@@ -694,17 +706,25 @@ class KweetyApp {
         this.UpdateEditorColor(body)
     }
 
-    ClipboardFieldMenu(body) {
-        menu := Menu()
+    BuildClipboardFieldMenu(body) {
+        choices := Menu()
         insert := this.InsertClipboardField.Bind(this, body)
-        menu.Add("Текущий буфер Windows", insert.Bind("{{clipboard}}"))
+        choices.Add("Текущий буфер Windows", insert.Bind("{{clipboard}}"))
         for source in ["clipboard", "alternate"] {
             history := Menu()
             Loop 20
                 history.Add("Запись №" A_Index, insert.Bind("{{" source ":" A_Index "}}"))
-            menu.Add(source = "clipboard" ? "Обычная история Ctrl+C" : "Отдельная история Alt+C", history)
+            choices.Add(source = "clipboard" ? "Обычная история Ctrl+C" : "Отдельная история Alt+C", history)
         }
-        menu.Show()
+        return choices
+    }
+
+    ShowClipboardFieldMenu(button, body) {
+        choices := this.BuildClipboardFieldMenu(body)
+        bounds := Buffer(16)
+        DllCall("GetWindowRect", "Ptr", button.Hwnd, "Ptr", bounds)
+        CoordMode("Menu", "Screen")
+        choices.Show(NumGet(bounds, 0, "Int"), NumGet(bounds, 12, "Int"))
     }
 
     InsertClipboardField(body, token, *) {
