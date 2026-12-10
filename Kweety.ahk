@@ -3,7 +3,7 @@
 #ClipboardTimeout 250
 ;@Ahk2Exe-SetName Kweety
 ;@Ahk2Exe-SetDescription Kweety - text expansion
-;@Ahk2Exe-SetVersion 0.6.1
+;@Ahk2Exe-SetVersion 0.7.0
 #Include lib\Core.ahk
 #Include lib\Paste.ahk
 #Include lib\Startup.ahk
@@ -134,7 +134,7 @@ class KweetyApp {
     }
 
     BuildGui() {
-        g := this.Window := Gui(, "Kweety 0.6.1")
+        g := this.Window := Gui(, "Kweety 0.7.0")
         g.SetFont("s10", "Segoe UI")
         g.MarginX := 20
         g.MarginY := 16
