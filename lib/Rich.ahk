@@ -84,9 +84,11 @@ class KweetyRich {
                     part.Text := SubStr(run.Text, pos - start + 1, field.Pos - pos)
                     result.Push(part)
                 }
-                part := run.Clone()
-                part.Text := resolved.Values[fieldIndex]
-                result.Push(part)
+                if resolved.Values[fieldIndex] != "" {
+                    part := run.Clone()
+                    part.Text := resolved.Values[fieldIndex]
+                    result.Push(part)
+                }
                 pos := field.Pos + field.Len
                 fieldIndex += 1
             }

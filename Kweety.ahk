@@ -255,6 +255,13 @@ class KweetyApp {
         this.InsertClipboardField(this.RichEditor, "{{clipboard:2}}")
         if this.RichEditor.Export().Text != "{{clipboard:2}}" || !editor.ClipboardFields.Value
             throw Error("The template editor did not insert and enable the clipboard field")
+        if !editor.ClipboardFallbackMode.Enabled || editor.ClipboardFallbackMode.Value != 1
+            || editor.ClipboardFallbackText.Enabled || this.ReadClipboardField("alternate", 3) != ""
+            throw Error("Missing clipboard fields must default to skipping")
+        editor.ClipboardFallbackMode.Choose(3)
+        this.UpdateClipboardFallbackControls(editor)
+        if !editor.ClipboardFallbackText.Enabled
+            throw Error("The custom fallback text must be editable")
         editor.Destroy()
         this.RichEditor := false
         this.Window.Opt("-Disabled")
@@ -411,7 +418,8 @@ class KweetyApp {
         if source = "current"
             return this.Paste.ReadText()
         history := source = "alternate" ? this.AlternateHistory : this.History
-        return KweetyWindowsClipboard.SnapshotText(history.Get(index))
+        entry := history.Get(index, false)
+        return entry ? KweetyWindowsClipboard.SnapshotText(entry) : ""
     }
 
     Expand(payload, eraseCount, item, *) {
@@ -423,23 +431,27 @@ class KweetyApp {
             target := WinExist("A")
             if !this.WaitForInput(target)
                 return
-            text := item.Text, batches := payload.Batches
-            rich := item.HasOwnProp("Formatting") && item.Formatting && item.HasOwnProp("Rtf") && item.Rtf != ""
-            rtf := rich ? item.Rtf : "", html := rich && item.HasOwnProp("Html") ? item.Html : ""
+            text := item.Text
             if payload.Fields.Length {
                 Critical("On")
-                try resolved := KweetyCore.ResolveClipboardFields(text, payload.Fields, this.ReadClipboardField.Bind(this))
+                try resolved := KweetyCore.ResolveClipboardFields(item, payload.Fields, this.ReadClipboardField.Bind(this))
                 finally Critical("Off")
                 text := resolved.Text
-                if payload.Paste && rich {
-                    rendered := KweetyRich.SubstituteClipboardFields(item, payload.Fields, resolved)
-                    rtf := rendered.Rtf, html := rendered.Html
-                } else if !payload.Paste
-                    batches := KweetyCore.CompileBatches(text)
             }
             if !WinActive("ahk_id " target)
                 return
+            if text = "" {
+                if eraseCount
+                    SendInput("{Backspace " eraseCount "}")
+                return
+            }
             if payload.Paste {
+                rich := item.HasOwnProp("Formatting") && item.Formatting && item.HasOwnProp("Rtf") && item.Rtf != ""
+                rtf := rich ? item.Rtf : "", html := rich && item.HasOwnProp("Html") ? item.Html : ""
+                if payload.Fields.Length && rich {
+                    rendered := KweetyRich.SubstituteClipboardFields(item, payload.Fields, resolved)
+                    rtf := rendered.Rtf, html := rendered.Html
+                }
                 if !this.Paste.Prepare(text, rtf, html) {
                     TrayTip("Не удалось получить буфер обмена. Сокращение осталось на месте; повторите его набор.", "Kweety — вставка не выполнена", 2)
                     return
@@ -454,6 +466,9 @@ class KweetyApp {
                 finally this.Paste.ScheduleRestore()
             } else {
                 ; Pace ordinary keys and yield between Unicode batches.
+                batches := payload.Fields.Length ? KweetyCore.CompileBatches(text) : payload.Batches
+                if !WinActive("ahk_id " target)
+                    return
                 SetKeyDelay(0, 10)
                 if eraseCount {
                     SendEvent("{Backspace " eraseCount "}")
@@ -636,6 +651,15 @@ class KweetyApp {
         editor.OriginalFormatting := formatting.Value
         editor.ClipboardFields := editor.AddCheckbox("x+26 yp", "Подставлять текст из буфера")
         editor.ClipboardFields.Value := KweetyCore.UsesClipboardFields(original)
+        editor.AddText("xm y+15 w175 h20", "Если в поле нет текста")
+        editor.ClipboardFallbackMode := editor.AddDropDownList("x+8 yp-3 w178 Choose" KweetyCore.ClipboardFallbackMode(original),
+            ["Пропустить поле", "Вставить обозначение", "Использовать свой текст"])
+        editor.ClipboardFallbackText := editor.AddEdit("x+8 yp w211 Limit50000", KweetyCore.ClipboardFallbackText(original))
+        SendMessage(0x1501, 0, StrPtr("Запасной текст"), editor.ClipboardFallbackText.Hwnd) ; EM_SETCUEBANNER
+        refreshFallback := (*) => this.UpdateClipboardFallbackControls(editor)
+        editor.ClipboardFields.OnEvent("Click", refreshFallback)
+        editor.ClipboardFallbackMode.OnEvent("Change", refreshFallback)
+        refreshFallback.Call()
 
         bodyHeading := editor.AddText("xm y+23 w235 h20", "Текст подстановки")
         bodyHeading.SetFont("Bold")
@@ -671,6 +695,8 @@ class KweetyApp {
     CloseEditor(editor, trigger, body, original) {
         if (trigger.Value != original.Trigger || body.Dirty() || editor.Formatting.Value != editor.OriginalFormatting
             || editor.ClipboardFields.Value != KweetyCore.UsesClipboardFields(original)
+            || editor.ClipboardFallbackMode.Value != KweetyCore.ClipboardFallbackMode(original)
+            || !(editor.ClipboardFallbackText.Value == KweetyCore.ClipboardFallbackText(original))
             || editor.InsertMode.Value != KweetyPaste.InsertMode(original))
             && MsgBox("Закрыть без сохранения изменений?", "Kweety", "YesNo Icon?") != "Yes"
             return true
@@ -690,6 +716,8 @@ class KweetyApp {
         item := body.Export()
         item.Formatting := editor.Formatting.Value
         item.ClipboardFields := editor.ClipboardFields.Value
+        item.ClipboardFallbackMode := editor.ClipboardFallbackMode.Value
+        item.ClipboardFallbackText := editor.ClipboardFallbackText.Value
         item.InsertMode := editor.InsertMode.Value
         item.Trigger := StrLower(Trim(trigger.Value))
         if row
@@ -728,8 +756,16 @@ class KweetyApp {
     }
 
     InsertClipboardField(body, token, *) {
-        body.Control.Gui.ClipboardFields.Value := true
+        editor := body.Control.Gui
+        editor.ClipboardFields.Value := true
+        this.UpdateClipboardFallbackControls(editor)
         body.ReplaceSelection(token)
+    }
+
+    UpdateClipboardFallbackControls(editor) {
+        enabled := editor.ClipboardFields.Value
+        editor.ClipboardFallbackMode.Enabled := enabled
+        editor.ClipboardFallbackText.Enabled := enabled && editor.ClipboardFallbackMode.Value = 3
     }
 
     EditorPaste(body) {

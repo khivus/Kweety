@@ -2,6 +2,8 @@
 
 class KweetyCore {
     static UsesClipboardFields(item) => item.HasOwnProp("ClipboardFields") && item.ClipboardFields
+    static ClipboardFallbackMode(item) => item.HasOwnProp("ClipboardFallbackMode") ? item.ClipboardFallbackMode : 1
+    static ClipboardFallbackText(item) => item.HasOwnProp("ClipboardFallbackText") ? item.ClipboardFallbackText : ""
 
     static ClipboardFields(item) {
         fields := [], pos := 1
@@ -16,13 +18,18 @@ class KweetyCore {
         return fields
     }
 
-    static ResolveClipboardFields(text, fields, read) {
+    static ResolveClipboardFields(item, fields, read) {
+        text := item.Text, mode := this.ClipboardFallbackMode(item)
         values := [], cache := Map(), result := "", pos := 1, length := StrLen(text)
         for field in fields {
             if !cache.Has(field.Token) {
                 value := read.Call(field.Source, field.Index)
-                if value = ""
-                    throw Error("Нет текста для " field.Token ". Скопируйте текст и повторите подстановку.")
+                if value = "" {
+                    if mode = 2
+                        value := field.Token
+                    else if mode = 3
+                        value := this.ClipboardFallbackText(item)
+                }
                 cache[field.Token] := StrReplace(StrReplace(value, "`r`n", "`n"), "`r", "`n")
             }
             value := cache[field.Token]
@@ -64,6 +71,8 @@ class KweetyCore {
                 throw Error("Введите текст для подстановки.")
             if StrLen(item.Text) > 50000
                 throw Error("Текст слишком длинный: максимум 50 000 символов.")
+            if StrLen(this.ClipboardFallbackText(item)) > 50000
+                throw Error("Запасной текст слишком длинный: максимум 50 000 символов.")
             for property in ["Rtf", "Html"]
                 if item.HasOwnProp(property) && StrLen(item.%property%) > 4000000
                     throw Error("Слишком большой объём оформления шаблона.")
@@ -254,6 +263,14 @@ class KweetyStore {
             cfg.Items[-1].Formatting := data[section].Has("Formatting") && data[section]["Formatting"] = "1"
             if data[section].Has("ClipboardFields")
                 cfg.Items[-1].ClipboardFields := data[section]["ClipboardFields"] = "1"
+            if data[section].Has("ClipboardFallbackMode") {
+                mode := this.Read(data, section, "ClipboardFallbackMode")
+                if !RegExMatch(mode, "^[123]$")
+                    throw Error("Повреждена настройка: " section "/ClipboardFallbackMode")
+                cfg.Items[-1].ClipboardFallbackMode := Integer(mode)
+            }
+            if data[section].Has("ClipboardFallbackText")
+                cfg.Items[-1].ClipboardFallbackText := KweetyCore.Decode(data[section]["ClipboardFallbackText"])
             if data[section].Has("InsertMode") {
                 mode := this.Read(data, section, "InsertMode")
                 if !RegExMatch(mode, "^[123]$")
@@ -357,6 +374,12 @@ class KweetyStore {
             content .= "Formatting=" (item.HasOwnProp("Formatting") && item.Formatting ? 1 : 0) "`r`n"
             if KweetyCore.UsesClipboardFields(item)
                 content .= "ClipboardFields=1`r`n"
+            fallbackMode := KweetyCore.ClipboardFallbackMode(item)
+            if fallbackMode != 1
+                content .= "ClipboardFallbackMode=" fallbackMode "`r`n"
+            fallbackText := KweetyCore.ClipboardFallbackText(item)
+            if fallbackText != ""
+                content .= "ClipboardFallbackText=" KweetyCore.Encode(fallbackText) "`r`n"
             if item.HasOwnProp("InsertMode") && item.InsertMode != 1 {
                 if item.InsertMode != 2 && item.InsertMode != 3
                     throw Error("Некорректный способ вставки шаблона.")

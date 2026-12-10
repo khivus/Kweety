@@ -270,9 +270,12 @@ class KweetyHistory {
             this.Items.Pop()
     }
 
-    Get(index) {
-        if index < 1 || index > this.Items.Length
+    Get(index, fallback := unset) {
+        if index < 1 || index > this.Items.Length {
+            if IsSet(fallback)
+                return fallback
             throw Error("В истории Kweety пока нет записи №" index ". Копируйте данные при запущенной программе.")
+        }
         return this.Items[index]
     }
 }

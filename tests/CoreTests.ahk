@@ -67,21 +67,37 @@ try {
     Assert(fields.Length = 3 && fields[1].Index = 0 && fields[2].Index = 2 && fields[3].Index = 20,
         "clipboard fields include current text and numbered history")
     reader := (source, index) => Map("current", "{{clipboard:2}}`r`n{Enter}", "history", "older", "alternate", "alt")[source]
-    resolved := KweetyCore.ResolveClipboardFields(fieldsTemplate.Text, fields, reader)
+    resolved := KweetyCore.ResolveClipboardFields(fieldsTemplate, fields, reader)
     Assert(resolved.Text == "Now: {{clipboard:2}}`n{Enter} | Older: older | Alt: alt",
         "clipboard text is literal and resolved only once")
-    Throws(() => KweetyCore.ResolveClipboardFields(fieldsTemplate.Text, fields, (*) => ""), "empty clipboard field aborts expansion")
+    missingAlt := (source, index) => source = "alternate" ? "" : reader.Call(source, index)
+    skipped := KweetyCore.ResolveClipboardFields(fieldsTemplate, fields, missingAlt)
+    Assert(skipped.Text == "Now: {{clipboard:2}}`n{Enter} | Older: older | Alt: ", "only missing fields are skipped by default")
+    fieldsTemplate.ClipboardFallbackMode := 2
+    kept := KweetyCore.ResolveClipboardFields(fieldsTemplate, fields, missingAlt)
+    Assert(kept.Values[2] == "older" && kept.Values[3] == "{{alternate:20}}", "missing field uses its literal token")
+    fieldsTemplate.ClipboardFallbackMode := 3
+    fieldsTemplate.ClipboardFallbackText := "нет записи {{clipboard}}"
+    fallback := KweetyCore.ResolveClipboardFields(fieldsTemplate, fields, missingAlt)
+    Assert(fallback.Values[2] == "older" && fallback.Values[3] == fieldsTemplate.ClipboardFallbackText,
+        "only missing fields use custom text and it is not expanded again")
+    fieldOnly := {Text: "{{alternate:3}}", ClipboardFields: true}
+    Assert(KweetyCore.ResolveClipboardFields(fieldOnly, KweetyCore.ClipboardFields(fieldOnly), (*) => "").Text == "",
+        "a template made entirely of a missing field resolves to empty")
     large := StrReplace(Format("{:50001}", ""), " ", "a")
-    Throws(() => KweetyCore.ResolveClipboardFields(fieldsTemplate.Text, fields, (*) => large), "expanded text is bounded")
+    Throws(() => KweetyCore.ResolveClipboardFields(fieldsTemplate, fields, (*) => large), "expanded text is bounded")
     richTemplate := KweetyRich.FromRuns([
         {Text: "Hi`t{{clip", Color: "FF0000", Bold: true, Italic: false, Underline: false},
         {Text: "board}}!", Color: "000000", Bold: false, Italic: true, Underline: false}])
     richTemplate.ClipboardFields := true
     fields := KweetyCore.ClipboardFields(richTemplate)
-    resolved := KweetyCore.ResolveClipboardFields(richTemplate.Text, fields, (*) => "<hello>&`n")
+    resolved := KweetyCore.ResolveClipboardFields(richTemplate, fields, (*) => "<hello>&`n")
     richOutput := KweetyRich.SubstituteClipboardFields(richTemplate, fields, resolved)
     Assert(richOutput.Text == resolved.Text && InStr(richOutput.Html, "&lt;hello&gt;&amp;<br>")
         && InStr(richOutput.Html, "font-style:italic;"), "rich fields span format runs and escape clipboard text")
+    skipped := KweetyCore.ResolveClipboardFields(richTemplate, fields, (*) => "")
+    Assert(KweetyRich.SubstituteClipboardFields(richTemplate, fields, skipped).Text == "Hi`t!",
+        "rich text survives skipping a field that spans multiple runs")
     Assert(KweetyCore.Decode(KweetyCore.Encode(literal)) == literal, "UTF8 literal round trip")
     Throws(() => KweetyCore.Decode("FFF"), "odd hex rejected")
     Throws(() => KweetyCore.Decode("GG"), "invalid hex rejected")
@@ -169,7 +185,8 @@ try {
     cfg.Items[1].Text := longText "`nВторая строка"
     cfg.Items.Push({Trigger: "café", Text: "Акцент"}, {Trigger: "日本語", Text: "Японский"})
     cfg.Items.Push({Trigger: "", Text: "First picker-only template"}, {Trigger: "", Text: "Second picker-only template"})
-    cfg.Items.Push({Trigger: "clipfield", Text: "{{clipboard}}", ClipboardFields: true})
+    cfg.Items.Push({Trigger: "clipfield", Text: "{{clipboard}}", ClipboardFields: true,
+        ClipboardFallbackMode: 3, ClipboardFallbackText: "нет записи = 🌿"})
     path := A_Temp "\Kweety-test-" DllCall("GetCurrentProcessId") "\settings.ini"
     KweetyStore.Save(path, cfg)
     loaded := KweetyStore.Load(path)
@@ -178,6 +195,9 @@ try {
     for index in [4, 5]
         Assert(loaded.Items[index].Trigger == "" && loaded.Items[index].Text == cfg.Items[index].Text, "picker-only template persisted")
     Assert(KweetyCore.ClipboardFields(loaded.Items[6]).Length = 1, "clipboard field opt-in persisted")
+    Assert(KweetyCore.ClipboardFallbackMode(loaded.Items[6]) = 3
+        && KweetyCore.ClipboardFallbackText(loaded.Items[6]) == cfg.Items[6].ClipboardFallbackText,
+        "clipboard fallback policy and custom Unicode text persisted")
     Assert(loaded.Enter && loaded.Space && !loaded.Tab, "default keys persisted")
     Assert(loaded.FastPaste, "fast paste defaults on")
     loaded.Tab := 1
