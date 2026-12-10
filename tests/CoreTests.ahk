@@ -60,6 +60,28 @@ try {
     Throws(() => KweetyCore.Validate([{Trigger: "x", Text: ""}]), "empty body")
     Throws(() => KweetyCore.Validate([{Trigger: "", Text: ""}]), "picker-only template needs text")
     literal := "Привет {Enter} !^+# = \n`t😀"
+    fieldsTemplate := {Text: "Now: {{clipboard}} | Older: {{clipboard:2}} | Alt: {{alternate:20}}",
+        ClipboardFields: true}
+    Assert(!KweetyCore.ClipboardFields({Text: fieldsTemplate.Text}).Length, "old templates keep literal braces")
+    fields := KweetyCore.ClipboardFields(fieldsTemplate)
+    Assert(fields.Length = 3 && fields[1].Index = 0 && fields[2].Index = 2 && fields[3].Index = 20,
+        "clipboard fields include current text and numbered history")
+    reader := (source, index) => Map("current", "{{clipboard:2}}`r`n{Enter}", "history", "older", "alternate", "alt")[source]
+    resolved := KweetyCore.ResolveClipboardFields(fieldsTemplate.Text, fields, reader)
+    Assert(resolved.Text == "Now: {{clipboard:2}}`n{Enter} | Older: older | Alt: alt",
+        "clipboard text is literal and resolved only once")
+    Throws(() => KweetyCore.ResolveClipboardFields(fieldsTemplate.Text, fields, (*) => ""), "empty clipboard field aborts expansion")
+    large := StrReplace(Format("{:50001}", ""), " ", "a")
+    Throws(() => KweetyCore.ResolveClipboardFields(fieldsTemplate.Text, fields, (*) => large), "expanded text is bounded")
+    richTemplate := KweetyRich.FromRuns([
+        {Text: "Hi`t{{clip", Color: "FF0000", Bold: true, Italic: false, Underline: false},
+        {Text: "board}}!", Color: "000000", Bold: false, Italic: true, Underline: false}])
+    richTemplate.ClipboardFields := true
+    fields := KweetyCore.ClipboardFields(richTemplate)
+    resolved := KweetyCore.ResolveClipboardFields(richTemplate.Text, fields, (*) => "<hello>&`n")
+    richOutput := KweetyRich.SubstituteClipboardFields(richTemplate, fields, resolved)
+    Assert(richOutput.Text == resolved.Text && InStr(richOutput.Html, "&lt;hello&gt;&amp;<br>")
+        && InStr(richOutput.Html, "font-style:italic;"), "rich fields span format runs and escape clipboard text")
     Assert(KweetyCore.Decode(KweetyCore.Encode(literal)) == literal, "UTF8 literal round trip")
     Throws(() => KweetyCore.Decode("FFF"), "odd hex rejected")
     Throws(() => KweetyCore.Decode("GG"), "invalid hex rejected")
@@ -147,6 +169,7 @@ try {
     cfg.Items[1].Text := longText "`nВторая строка"
     cfg.Items.Push({Trigger: "café", Text: "Акцент"}, {Trigger: "日本語", Text: "Японский"})
     cfg.Items.Push({Trigger: "", Text: "First picker-only template"}, {Trigger: "", Text: "Second picker-only template"})
+    cfg.Items.Push({Trigger: "clipfield", Text: "{{clipboard}}", ClipboardFields: true})
     path := A_Temp "\Kweety-test-" DllCall("GetCurrentProcessId") "\settings.ini"
     KweetyStore.Save(path, cfg)
     loaded := KweetyStore.Load(path)
@@ -154,6 +177,7 @@ try {
     Assert(loaded.Items[2].Trigger == "café" && loaded.Items[3].Trigger == "日本語", "Unicode letter-only abbreviations persisted")
     for index in [4, 5]
         Assert(loaded.Items[index].Trigger == "" && loaded.Items[index].Text == cfg.Items[index].Text, "picker-only template persisted")
+    Assert(KweetyCore.ClipboardFields(loaded.Items[6]).Length = 1, "clipboard field opt-in persisted")
     Assert(loaded.Enter && loaded.Space && !loaded.Tab, "default keys persisted")
     Assert(loaded.FastPaste, "fast paste defaults on")
     loaded.Tab := 1

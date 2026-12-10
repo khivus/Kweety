@@ -56,7 +56,7 @@ class KweetyRich {
             body .= "\cf" colors[color] "\b" (!!run.Bold) "\i" (!!run.Italic) "\ul" (!!run.Underline) " " this.RtfText(run.Text)
             style := "color:#" color ";font-weight:" (run.Bold ? "bold" : "normal") ";font-style:" (run.Italic ? "italic" : "normal") ";text-decoration:" (run.Underline ? "underline" : "none") ";"
             escaped := this.Escape(StrReplace(run.Text, "`r"))
-            escaped := StrReplace(StrReplace(StrReplace(escaped, " ", "&nbsp;"), "`t", "&nbsp;&nbsp;&nbsp;&nbsp;"), "`n", "<br>")
+            escaped := StrReplace(StrReplace(StrReplace(escaped, " ", "&nbsp;"), "`t", "&#9;"), "`n", "<br>")
             html .= '<span style="' style '">' escaped '</span>'
             plain .= run.Text
         }
@@ -65,6 +65,40 @@ class KweetyRich {
             html .= "</a>"
         }
         return {Text: plain, Rtf: "{\rtf1\ansi\deff0\uc1{\fonttbl{\f0 Segoe UI;}}{\colortbl;" table "}\f0\fs20 " body "}", Html: '<div style="white-space:pre-wrap">' html '</div>'}
+    }
+
+    static SubstituteClipboardFields(item, fields, resolved) {
+        runs := this.HtmlRuns(item.Html), result := [], original := ""
+        for run in runs
+            original .= run.Text
+        if !(original == item.Text)
+            throw Error("Не удалось прочитать оформление шаблона. Откройте и сохраните его заново.")
+
+        pos := 1, start := 1, fieldIndex := 1
+        for run in runs {
+            end := start + StrLen(run.Text)
+            while fieldIndex <= fields.Length && fields[fieldIndex].Pos < end {
+                field := fields[fieldIndex]
+                if field.Pos > pos {
+                    part := run.Clone()
+                    part.Text := SubStr(run.Text, pos - start + 1, field.Pos - pos)
+                    result.Push(part)
+                }
+                part := run.Clone()
+                part.Text := resolved.Values[fieldIndex]
+                result.Push(part)
+                pos := field.Pos + field.Len
+                fieldIndex += 1
+            }
+            if pos < end {
+                part := run.Clone()
+                part.Text := SubStr(run.Text, pos - start + 1)
+                result.Push(part)
+                pos := end
+            }
+            start := end
+        }
+        return this.FromRuns(result)
     }
 
     static Preview(item) {
@@ -211,6 +245,10 @@ class KweetyRichEdit {
 
     Focus() => DllCall("SetFocus", "Ptr", this.Hwnd, "Ptr")
     Text => StrReplace(this.GetPlain(), "`r", "`n")
+    ReplaceSelection(text) {
+        SendMessage(0xC2, true, StrPtr(text), this.Hwnd) ; EM_REPLACESEL
+        this.Focus()
+    }
     Cut() => SendMessage(0x300, 0, 0, this.Hwnd) ; WM_CUT
     Copy() => SendMessage(0x301, 0, 0, this.Hwnd) ; WM_COPY
     Undo() => SendMessage(0xC7, 0, 0, this.Hwnd) ; EM_UNDO

@@ -1,6 +1,43 @@
 ﻿#Requires AutoHotkey v2.0
 
 class KweetyCore {
+    static UsesClipboardFields(item) => item.HasOwnProp("ClipboardFields") && item.ClipboardFields
+
+    static ClipboardFields(item) {
+        fields := [], pos := 1
+        if !this.UsesClipboardFields(item)
+            return fields
+        while RegExMatch(item.Text, "\{\{(?:clipboard(?::([1-9]|1[0-9]|20))?|alternate:([1-9]|1[0-9]|20))\}\}", &match, pos) {
+            source := match[2] != "" ? "alternate" : match[1] != "" ? "history" : "current"
+            index := source = "current" ? 0 : Integer(source = "alternate" ? match[2] : match[1])
+            fields.Push({Pos: match.Pos, Len: match.Len, Source: source, Index: index, Token: match[0]})
+            pos := match.Pos + match.Len
+        }
+        return fields
+    }
+
+    static ResolveClipboardFields(text, fields, read) {
+        values := [], cache := Map(), result := "", pos := 1, length := StrLen(text)
+        for field in fields {
+            if !cache.Has(field.Token) {
+                value := read.Call(field.Source, field.Index)
+                if value = ""
+                    throw Error("Нет текста для " field.Token ". Скопируйте текст и повторите подстановку.")
+                cache[field.Token] := StrReplace(StrReplace(value, "`r`n", "`n"), "`r", "`n")
+            }
+            value := cache[field.Token]
+            length += StrLen(value) - field.Len
+            if StrLen(result) + field.Pos - pos + StrLen(value) > 50000
+                throw Error("Текст с подстановками слишком длинный: максимум 50 000 символов.")
+            result .= SubStr(text, pos, field.Pos - pos) value
+            values.Push(value)
+            pos := field.Pos + field.Len
+        }
+        if length > 50000
+            throw Error("Текст с подстановками слишком длинный: максимум 50 000 символов.")
+        return {Text: result SubStr(text, pos), Values: values}
+    }
+
     static Aliases(trigger) {
         en := "qwertyuiop[]asdfghjkl;'zxcvbnm,.``"
         ru := "йцукенгшщзхъфывапролджэячсмитьбюё"
@@ -215,6 +252,8 @@ class KweetyStore {
             cfg.Items.Push({Trigger: this.Read(data, section, "Trigger"),
                 Text: KweetyCore.Decode(this.Read(data, section, "Text"))})
             cfg.Items[-1].Formatting := data[section].Has("Formatting") && data[section]["Formatting"] = "1"
+            if data[section].Has("ClipboardFields")
+                cfg.Items[-1].ClipboardFields := data[section]["ClipboardFields"] = "1"
             if data[section].Has("InsertMode") {
                 mode := this.Read(data, section, "InsertMode")
                 if !RegExMatch(mode, "^[123]$")
@@ -316,6 +355,8 @@ class KweetyStore {
         for i, item in cfg.Items {
             content .= "`r`n[Snippet" i "]`r`nTrigger=" item.Trigger "`r`nText=" KweetyCore.Encode(item.Text) "`r`n"
             content .= "Formatting=" (item.HasOwnProp("Formatting") && item.Formatting ? 1 : 0) "`r`n"
+            if KweetyCore.UsesClipboardFields(item)
+                content .= "ClipboardFields=1`r`n"
             if item.HasOwnProp("InsertMode") && item.InsertMode != 1 {
                 if item.InsertMode != 2 && item.InsertMode != 3
                     throw Error("Некорректный способ вставки шаблона.")

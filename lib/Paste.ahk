@@ -5,6 +5,25 @@ class KweetyWindowsClipboard {
     static MarkInternal() => KweetyWindowsClipboard.InternalSequence := DllCall("GetClipboardSequenceNumber", "UInt")
     Capture() => ClipboardAll()
     Sequence() => DllCall("GetClipboardSequenceNumber", "UInt")
+
+    static SnapshotText(entry) {
+        ; ClipboardAll stores format and size as DWORDs, then the format data.
+        offset := 0, legacy := ""
+        while offset + 8 <= entry.Size {
+            format := NumGet(entry, offset, "UInt")
+            size := NumGet(entry, offset + 4, "UInt")
+            offset += 8
+            if !format || size > entry.Size - offset
+                break
+            if format = 13 && size >= 2 ; CF_UNICODETEXT
+                return RTrim(StrGet(entry.Ptr + offset, size // 2, "UTF-16"), Chr(0))
+            if format = 1 && size ; CF_TEXT
+                legacy := RTrim(StrGet(entry.Ptr + offset, size, "CP0"), Chr(0))
+            offset += size
+        }
+        return legacy
+    }
+
     Write(text) {
         A_Clipboard := text
         KweetyWindowsClipboard.MarkInternal()
@@ -185,6 +204,12 @@ class KweetyPaste {
     }
 
     HistoryPastePending() => this.Pending && this.HistoryPaste && this.Clipboard.Sequence() = this.Expected
+
+    ReadText() {
+        if this.Pending && this.Clipboard.Sequence() = this.Expected
+            return KweetyWindowsClipboard.SnapshotText(this.Saved)
+        return DllCall("IsClipboardFormatAvailable", "UInt", 13, "Int") ? A_Clipboard : ""
+    }
 
     ScheduleRestore() {
         ; Let Discord and other asynchronous paste handlers read the clipboard.

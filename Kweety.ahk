@@ -244,7 +244,9 @@ class KweetyApp {
         this.Config := original
         this.Apply()
         editor := this.Edit(true)
-        this.RichEditor.Export()
+        this.InsertClipboardField(this.RichEditor, "{{clipboard:2}}")
+        if this.RichEditor.Export().Text != "{{clipboard:2}}" || !editor.ClipboardFields.Value
+            throw Error("The template editor did not insert and enable the clipboard field")
         editor.Destroy()
         this.RichEditor := false
         this.Window.Opt("-Disabled")
@@ -391,7 +393,18 @@ class KweetyApp {
         registered.Push(binding)
     }
 
-    CompileExpansion(item) => KweetyPaste.UsesClipboard(this.Config.FastPaste, item) ? [] : KweetyCore.CompileBatches(item.Text)
+    CompileExpansion(item) {
+        fields := KweetyCore.ClipboardFields(item)
+        paste := KweetyPaste.UsesClipboard(this.Config.FastPaste, item)
+        return {Fields: fields, Paste: paste, Batches: paste || fields.Length ? [] : KweetyCore.CompileBatches(item.Text)}
+    }
+
+    ReadClipboardField(source, index) {
+        if source = "current"
+            return this.Paste.ReadText()
+        history := source = "alternate" ? this.AlternateHistory : this.History
+        return KweetyWindowsClipboard.SnapshotText(history.Get(index))
+    }
 
     Expand(payload, eraseCount, item, *) {
         ; Prevent a second expansion from interrupting a long template.
@@ -402,9 +415,24 @@ class KweetyApp {
             target := WinExist("A")
             if !this.WaitForInput(target)
                 return
+            text := item.Text, batches := payload.Batches
             rich := item.HasOwnProp("Formatting") && item.Formatting && item.HasOwnProp("Rtf") && item.Rtf != ""
-            if KweetyPaste.UsesClipboard(this.Config.FastPaste, item) {
-                if !this.Paste.Prepare(item.Text, rich ? item.Rtf : "", rich && item.HasOwnProp("Html") ? item.Html : "") {
+            rtf := rich ? item.Rtf : "", html := rich && item.HasOwnProp("Html") ? item.Html : ""
+            if payload.Fields.Length {
+                Critical("On")
+                try resolved := KweetyCore.ResolveClipboardFields(text, payload.Fields, this.ReadClipboardField.Bind(this))
+                finally Critical("Off")
+                text := resolved.Text
+                if payload.Paste && rich {
+                    rendered := KweetyRich.SubstituteClipboardFields(item, payload.Fields, resolved)
+                    rtf := rendered.Rtf, html := rendered.Html
+                } else if !payload.Paste
+                    batches := KweetyCore.CompileBatches(text)
+            }
+            if !WinActive("ahk_id " target)
+                return
+            if payload.Paste {
+                if !this.Paste.Prepare(text, rtf, html) {
                     TrayTip("Не удалось получить буфер обмена. Сокращение осталось на месте; повторите его набор.", "Kweety — вставка не выполнена", 2)
                     return
                 }
@@ -423,7 +451,7 @@ class KweetyApp {
                     SendEvent("{Backspace " eraseCount "}")
                     Sleep(40)
                 }
-                for batch in payload {
+                for batch in batches {
                     if !WinActive("ahk_id " target)
                         break
                     SendEvent(batch)
@@ -599,6 +627,9 @@ class KweetyApp {
         editor.Formatting := formatting
         editor.OriginalFormatting := formatting.Value
         editor.AddText("xm y+10", "Текст подстановки")
+        editor.AddButton("x+12 yp-4 w150", "Поле из буфера…").OnEvent("Click", (*) => this.ClipboardFieldMenu(body))
+        editor.ClipboardFields := editor.AddCheckbox("x+12 yp+4", "Подставлять текст из буфера")
+        editor.ClipboardFields.Value := KweetyCore.UsesClipboardFields(original)
         editor.AddButton("xm y+6 w80 h30", "Жирный").OnEvent("Click", (*) => this.EditorFormat(body, "bold"))
         editor.AddButton("x+6 yp w75 h30", "Курсив").OnEvent("Click", (*) => this.EditorFormat(body, "italic"))
         editor.AddButton("x+6 yp w120 h30", "Подчёркнутый").OnEvent("Click", (*) => this.EditorFormat(body, "underline"))
@@ -627,6 +658,7 @@ class KweetyApp {
 
     CloseEditor(editor, trigger, body, original) {
         if (trigger.Value != original.Trigger || body.Dirty() || editor.Formatting.Value != editor.OriginalFormatting
+            || editor.ClipboardFields.Value != KweetyCore.UsesClipboardFields(original)
             || editor.InsertMode.Value != KweetyPaste.InsertMode(original))
             && MsgBox("Закрыть без сохранения изменений?", "Kweety", "YesNo Icon?") != "Yes"
             return true
@@ -645,6 +677,7 @@ class KweetyApp {
         cfg := this.CopyConfig()
         item := body.Export()
         item.Formatting := editor.Formatting.Value
+        item.ClipboardFields := editor.ClipboardFields.Value
         item.InsertMode := editor.InsertMode.Value
         item.Trigger := StrLower(Trim(trigger.Value))
         if row
@@ -659,6 +692,24 @@ class KweetyApp {
         body.Format(kind, value)
         body.Control.Gui.Formatting.Value := true
         this.UpdateEditorColor(body)
+    }
+
+    ClipboardFieldMenu(body) {
+        menu := Menu()
+        insert := this.InsertClipboardField.Bind(this, body)
+        menu.Add("Текущий буфер Windows", insert.Bind("{{clipboard}}"))
+        for source in ["clipboard", "alternate"] {
+            history := Menu()
+            Loop 20
+                history.Add("Запись №" A_Index, insert.Bind("{{" source ":" A_Index "}}"))
+            menu.Add(source = "clipboard" ? "Обычная история Ctrl+C" : "Отдельная история Alt+C", history)
+        }
+        menu.Show()
+    }
+
+    InsertClipboardField(body, token, *) {
+        body.Control.Gui.ClipboardFields.Value := true
+        body.ReplaceSelection(token)
     }
 
     EditorPaste(body) {
